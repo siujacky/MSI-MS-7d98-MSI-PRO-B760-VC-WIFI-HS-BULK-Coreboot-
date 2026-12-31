@@ -49,6 +49,19 @@ enum ms7d98_fan_profile {
 	MS7D98_FAN_CUSTOM = 4,
 };
 
+enum ms7d98_tpm_mode {
+	MS7D98_TPM_DISABLED = 0,
+	MS7D98_TPM_INTEL_PTT = 1,  /* Intel CSME fTPM 2.0 (CRB @ 0xfed40000) */
+	MS7D98_TPM_DTPM_JTPM1 = 2, /* Discrete TPM 2.0 module on JTPM1 header */
+};
+
+enum ms7d98_rebar_mode {
+	MS7D98_REBAR_DISABLED = 0, /* Legacy 256 MiB PCIe VGA BAR sizing */
+	MS7D98_REBAR_AUTO_32G = 1, /* Up to 32 GiB (35 bits, default) */
+	MS7D98_REBAR_CAP_16G = 2,  /* Cap at 16 GiB (34 bits) */
+	MS7D98_REBAR_CAP_8G = 3,   /* Cap at 8 GiB (33 bits) */
+};
+
 /* Board voltage sensor indices calibrated on live MS-7D98 NCT6687D-W silicon */
 enum ms7d98_voltage_rail {
 	MS7D98_RAIL_12V = 0,   /* VIN0 (EC P1 0x20/0x21): 12x resistor divider */
@@ -151,6 +164,76 @@ struct ms7d98_mystic_cfg {
 	struct ms7d98_mystic_zone_cfg jargb2;
 	uint8_t jargb1_leds;
 	uint8_t jargb2_leds;
+};
+
+/*
+ * SMBus DDR5 / DDR4 DRAM RGB Controller (ENE 6K5830 / Aura DRAM on PCH SMBus 00:1f.4):
+ *   - G.Skill Trident Z5 RGB / Trident Z5 Neo RGB / Trident Z5 Royal RGB (DDR5)
+ *   - G.Skill Trident Z RGB / Royal / Neo (DDR4), TeamGroup T-Force, GeIL, Aura DRAM
+ *   - Strict read-only 0xA0..0xAF == 0x00..0x0F signature check before any register write,
+ *     "Micron" exclusion at 0x1030, and "DIMM_LED-" (V1 0x8010) / "AUDA" (V2 0x8160)
+ *     device-name validation strictly within 0x70..0x77 (never touching 0x48..0x5F).
+ */
+#define MS7D98_ENE_DRAM_ADDR_MIN		0x70U
+#define MS7D98_ENE_DRAM_ADDR_MAX		0x77U
+#define MS7D98_ENE_DRAM_UNMAPPED_ADDR		0x77U
+#define MS7D98_ENE_DRAM_MAX_SLOTS		4U
+#define MS7D98_ENE_DRAM_MAX_LEDS_V1		10U
+#define MS7D98_ENE_DRAM_MAX_LEDS_V2		16U
+
+#define MS7D98_ENE_REG_DEVICE_NAME		0x1000U
+#define MS7D98_ENE_REG_MICRON_CHECK		0x1030U
+#define MS7D98_ENE_REG_CONFIG_TABLE		0x1c00U
+#define MS7D98_ENE_CFG_LED_COUNT_OFF		0x02U
+#define MS7D98_ENE_CFG_LED_COUNT_ALT_OFF	0x03U
+#define MS7D98_ENE_REG_COLORS_EFFECT_V1		0x8010U
+#define MS7D98_ENE_REG_DIRECT			0x8020U
+#define MS7D98_ENE_REG_MODE			0x8021U
+#define MS7D98_ENE_REG_SPEED			0x8022U
+#define MS7D98_ENE_REG_DIRECTION		0x8023U
+#define MS7D98_ENE_REG_APPLY			0x80a0U
+#define MS7D98_ENE_REG_SLOT_INDEX		0x80f8U
+#define MS7D98_ENE_REG_I2C_ADDRESS		0x80f9U
+#define MS7D98_ENE_REG_COLORS_EFFECT_V2		0x8160U
+
+#define MS7D98_ENE_APPLY_VAL			0x01U
+
+enum ms7d98_ene_hw_mode {
+	MS7D98_ENE_HW_MODE_OFF = 0,
+	MS7D98_ENE_HW_MODE_STATIC = 1,
+	MS7D98_ENE_HW_MODE_BREATHING = 2,
+	MS7D98_ENE_HW_MODE_FLASHING = 3,
+	MS7D98_ENE_HW_MODE_SPECTRUM_CYCLE = 4,
+	MS7D98_ENE_HW_MODE_RAINBOW = 5,
+	MS7D98_ENE_HW_MODE_CHASE_FADE = 7,
+	MS7D98_ENE_HW_MODE_RAINBOW_CHASE = 8,
+};
+
+enum ms7d98_dram_rgb_ctrl_mode {
+	MS7D98_DRAM_RGB_SYNC_MYSTIC = 0, /* Sync with Mystic Light switch & theme */
+	MS7D98_DRAM_RGB_INDEPENDENT = 1, /* Independent DRAM RGB effect & color */
+	MS7D98_DRAM_RGB_PASSTHROUGH = 2, /* Keep current / OS controlled (G.Skill/OpenRGB) */
+	MS7D98_DRAM_RGB_CTRL_MAX = 2,
+};
+
+/* Additional DRAM-specific effects beyond enum ms7d98_mystic_light_mode (0..7) */
+#define MS7D98_DRAM_RGB_CHASE_FADE		8U
+#define MS7D98_DRAM_RGB_RAINBOW_CHASE		9U
+#define MS7D98_DRAM_RGB_MODE_MAX		9U
+
+struct ms7d98_dram_rgb_cfg {
+	uint8_t ctrl_mode;
+	struct ms7d98_mystic_zone_cfg zone;
+};
+
+struct ms7d98_ene_dram_plan {
+	uint8_t ene_mode;
+	uint8_t ene_speed;
+	uint8_t ene_direction;
+	bool write_colors;
+	uint8_t r; /* ENE effect_reg + 3*led + 0 (Red)   */
+	uint8_t b; /* ENE effect_reg + 3*led + 1 (Blue)  */
+	uint8_t g; /* ENE effect_reg + 3*led + 2 (Green) */
 };
 
 struct ms7d98_ac_loss_regs {
@@ -896,6 +979,291 @@ static inline bool ms7d98_build_mystic_report52(
 		},
 	};
 	return ms7d98_build_mystic_report52_ex(&cfg, cur_report, persist, out_report);
+}
+
+/*
+ * Resolve runtime PCIe Resizable BAR maximum address bits from BIOS Setup:
+ *   0 (Disabled) -> 0 (skip PCIe ReBAR expansion; endpoints keep default 256 MiB BARs)
+ *   1 (Auto)     -> build_max_bits (35 = 32 GiB)
+ *   2 (16 GiB)   -> min(34, build_max_bits)
+ *   3 (8 GiB)    -> min(33, build_max_bits)
+ */
+static inline unsigned int ms7d98_resolve_rebar_bits(
+	unsigned int rebar_mode, unsigned int build_max_bits)
+{
+	switch (rebar_mode) {
+	case MS7D98_REBAR_DISABLED:
+		return 0U;
+	case MS7D98_REBAR_CAP_8G:
+		return (build_max_bits > 33U) ? 33U : build_max_bits;
+	case MS7D98_REBAR_CAP_16G:
+		return (build_max_bits > 34U) ? 34U : build_max_bits;
+	case MS7D98_REBAR_AUTO_32G:
+	default:
+		return build_max_bits;
+	}
+}
+
+/* Clamp FSP PCIe root-port speed override: 0 = Auto, 1..4 = Gen1..Gen4 */
+static inline uint8_t ms7d98_clamp_pcie_gen_speed(unsigned int speed)
+{
+	return (speed <= 4U) ? (uint8_t)speed : 0U;
+}
+
+/*
+ * Pure 1-shot state machine for Intel PTT (CSME fTPM 2.0) activation/deactivation.
+ * Calling cse_control_ptt() issues MKHI_GEN_FW_FEATURE_SHIPMENT_OVER followed by a
+ * platform global reset. To ensure zero boot-time HECI overhead on normal boots and
+ * make a reset loop mathematically impossible if CSME rejects the override:
+ *   - Never toggle during S3 resume.
+ *   - When live CRB hardware state already matches want_ptt, clear cmos_attempted (0)
+ *     and return false (0 ms overhead).
+ *   - Otherwise, allow at most one transition attempt per target state (1 = off, 2 = on).
+ */
+static inline bool ms7d98_should_toggle_ptt(
+	unsigned int tpm_mode, bool ptt_hw_active, bool s3_resume,
+	uint8_t cmos_attempted, bool *out_want_ptt, uint8_t *out_new_attempted)
+{
+	const bool want_ptt = (tpm_mode == MS7D98_TPM_INTEL_PTT);
+	const uint8_t target_code = want_ptt ? 2U : 1U;
+
+	if (out_want_ptt)
+		*out_want_ptt = want_ptt;
+
+	if (s3_resume) {
+		if (out_new_attempted)
+			*out_new_attempted = cmos_attempted;
+		return false;
+	}
+
+	if (ptt_hw_active == want_ptt) {
+		if (out_new_attempted)
+			*out_new_attempted = 0U;
+		return false;
+	}
+
+	if (cmos_attempted == target_code) {
+		if (out_new_attempted)
+			*out_new_attempted = cmos_attempted;
+		return false;
+	}
+
+	if (out_new_attempted)
+		*out_new_attempted = target_code;
+	return true;
+}
+
+static inline uint16_t ms7d98_ene_bswap16(uint16_t reg)
+{
+	return (uint16_t)((reg << 8) | (reg >> 8));
+}
+
+static inline bool ms7d98_ene_check_sig_a0(const uint8_t sig16[16])
+{
+	if (!sig16)
+		return false;
+	for (uint8_t i = 0; i < 16U; i++) {
+		if (sig16[i] != i)
+			return false;
+	}
+	return true;
+}
+
+static inline bool ms7d98_str_starts_with(const char *s, size_t max_len, const char *prefix)
+{
+	for (size_t i = 0; prefix[i] != '\0'; i++) {
+		if (i >= max_len || s[i] != prefix[i])
+			return false;
+	}
+	return true;
+}
+
+static inline bool ms7d98_buf_has_4char(const char *s, size_t len, const char tag[4])
+{
+	if (len < 4)
+		return false;
+	for (size_t i = 0; i + 4 <= len; i++) {
+		if (s[i] == '\0')
+			break;
+		if (s[i] == tag[0] && s[i + 1] == tag[1] &&
+		    s[i + 2] == tag[2] && s[i + 3] == tag[3])
+			return true;
+	}
+	return false;
+}
+
+/*
+ * Non-destructive ENE SMBus DRAM RGB classifier:
+ *   1. Requires all 16 read-only SMBus bytes at 0xA0..0xAF to equal 0x00..0x0F.
+ *   2. Excludes Micron devices ("Micron" at 0x1030).
+ *   3. Accepts only ENE DRAM controller families:
+ *        - "DIMM_LED-*" (ENE V1 DRAM, e.g. G.Skill Trident Z RGB -> 0x8010)
+ *        - "AUDA*"      (ENE V2/V1 Aura DRAM, e.g. G.Skill Trident Z5 DDR5
+ *                        "AUDA0-E6K5-0101" -> 0x8160, or "E8K4" -> 0x8010)
+ *      Rejects motherboard/GPU ENE controllers ("AUMA*", "LED-*") and garbage.
+ */
+static inline bool ms7d98_ene_classify_dram(
+	const uint8_t sig16[16], const char *micron_buf, const char *dev_name,
+	uint8_t cfg_led_cnt, uint8_t cfg_led_alt,
+	uint16_t *out_effect_reg, uint8_t *out_led_count)
+{
+	if (!ms7d98_ene_check_sig_a0(sig16) || !micron_buf || !dev_name ||
+	    !out_effect_reg || !out_led_count)
+		return false;
+
+	if (ms7d98_str_starts_with(micron_buf, 16, "Micron"))
+		return false;
+
+	bool is_v2 = false;
+	if (ms7d98_str_starts_with(dev_name, 16, "DIMM_LED-")) {
+		is_v2 = false;
+	} else if (ms7d98_str_starts_with(dev_name, 16, "AUDA")) {
+		static const char e8k4[4] = { 'E', '8', 'K', '4' };
+		is_v2 = !ms7d98_buf_has_4char(dev_name, 16, e8k4);
+	} else {
+		return false;
+	}
+
+	uint8_t leds = cfg_led_cnt ? cfg_led_cnt : cfg_led_alt;
+	if (leds == 0)
+		return false;
+
+	const uint8_t max_leds = is_v2 ? MS7D98_ENE_DRAM_MAX_LEDS_V2 :
+					 MS7D98_ENE_DRAM_MAX_LEDS_V1;
+	if (leds > max_leds)
+		leds = max_leds;
+
+	*out_effect_reg = is_v2 ? MS7D98_ENE_REG_COLORS_EFFECT_V2 :
+				  MS7D98_ENE_REG_COLORS_EFFECT_V1;
+	*out_led_count = leds;
+	return true;
+}
+
+static inline const char *ms7d98_dram_rgb_slot_name(uint8_t addr)
+{
+	switch (addr) {
+	case 0x70U:
+		return "DIMMA1";
+	case 0x71U:
+		return "DIMMA2";
+	case 0x72U:
+		return "DIMMB1";
+	case 0x73U:
+		return "DIMMB2";
+	default:
+		return "DIMM";
+	}
+}
+
+static inline bool ms7d98_zone_to_ene_dram_plan(
+	const struct ms7d98_mystic_zone_cfg *z, uint8_t max_mode,
+	struct ms7d98_ene_dram_plan *out_plan)
+{
+	if (!z || !out_plan || z->mode == MS7D98_RGB_KEEP_OS || z->mode > max_mode)
+		return false;
+
+	uint8_t ene_speed = 0x03U; /* Slow / Smooth */
+	if (z->speed == 1U)
+		ene_speed = 0x02U; /* Medium / Normal */
+	else if (z->speed >= 2U)
+		ene_speed = 0x00U; /* Fast */
+
+	unsigned int bright = z->brightness;
+	if (bright == 0U || bright > 10U)
+		bright = 10U;
+
+	uint8_t raw_r = 0xffU, raw_g = 0x00U, raw_b = 0x00U;
+	ms7d98_resolve_mystic_zone_rgb(z, &raw_r, &raw_g, &raw_b);
+	const uint8_t scaled_r = (uint8_t)(((unsigned int)raw_r * bright + 5U) / 10U);
+	const uint8_t scaled_g = (uint8_t)(((unsigned int)raw_g * bright + 5U) / 10U);
+	const uint8_t scaled_b = (uint8_t)(((unsigned int)raw_b * bright + 5U) / 10U);
+
+	*out_plan = (struct ms7d98_ene_dram_plan){
+		.ene_mode = MS7D98_ENE_HW_MODE_STATIC,
+		.ene_speed = ene_speed,
+		.ene_direction = 0x00U,
+		.write_colors = true,
+		.r = scaled_r,
+		.b = scaled_b,
+		.g = scaled_g,
+	};
+
+	switch (z->mode) {
+	case MS7D98_RGB_OFF:
+		out_plan->ene_mode = MS7D98_ENE_HW_MODE_OFF;
+		out_plan->r = 0U;
+		out_plan->b = 0U;
+		out_plan->g = 0U;
+		return true;
+	case MS7D98_RGB_RAINBOW_WAVE:
+		out_plan->ene_mode = MS7D98_ENE_HW_MODE_RAINBOW;
+		out_plan->write_colors = false;
+		return true;
+	case MS7D98_RGB_COLOR_CYCLE:
+		out_plan->ene_mode = MS7D98_ENE_HW_MODE_SPECTRUM_CYCLE;
+		out_plan->write_colors = false;
+		return true;
+	case MS7D98_DRAM_RGB_RAINBOW_CHASE:
+		out_plan->ene_mode = MS7D98_ENE_HW_MODE_RAINBOW_CHASE;
+		out_plan->write_colors = false;
+		return true;
+	case MS7D98_RGB_BREATHING:
+		out_plan->ene_mode = MS7D98_ENE_HW_MODE_BREATHING;
+		return true;
+	case MS7D98_RGB_FLASHING:
+	case MS7D98_RGB_DOUBLE_FLASHING:
+		out_plan->ene_mode = MS7D98_ENE_HW_MODE_FLASHING;
+		return true;
+	case MS7D98_DRAM_RGB_CHASE_FADE:
+		out_plan->ene_mode = MS7D98_ENE_HW_MODE_CHASE_FADE;
+		return true;
+	case MS7D98_RGB_STATIC:
+	default:
+		out_plan->ene_mode = MS7D98_ENE_HW_MODE_STATIC;
+		return true;
+	}
+}
+
+static inline bool ms7d98_build_ene_dram_plan(
+	const struct ms7d98_mystic_cfg *mystic_cfg,
+	const struct ms7d98_dram_rgb_cfg *dram_cfg,
+	struct ms7d98_ene_dram_plan *out_plan)
+{
+	if (!dram_cfg || !out_plan ||
+	    dram_cfg->ctrl_mode > MS7D98_DRAM_RGB_CTRL_MAX ||
+	    dram_cfg->ctrl_mode == MS7D98_DRAM_RGB_PASSTHROUGH)
+		return false;
+
+	if (dram_cfg->ctrl_mode == MS7D98_DRAM_RGB_INDEPENDENT)
+		return ms7d98_zone_to_ene_dram_plan(
+			&dram_cfg->zone, MS7D98_DRAM_RGB_MODE_MAX, out_plan);
+
+	/* MS7D98_DRAM_RGB_SYNC_MYSTIC */
+	if (!mystic_cfg)
+		return false;
+
+	if (!mystic_cfg->enable) {
+		*out_plan = (struct ms7d98_ene_dram_plan){
+			.ene_mode = MS7D98_ENE_HW_MODE_OFF,
+			.ene_speed = 0x02U,
+			.ene_direction = 0x00U,
+			.write_colors = true,
+			.r = 0U,
+			.b = 0U,
+			.g = 0U,
+		};
+		return true;
+	}
+
+	if (mystic_cfg->ctrl_mode == MS7D98_RGB_CTRL_PASSTHROUGH ||
+	    mystic_cfg->ctrl_mode > MS7D98_RGB_CTRL_MAX)
+		return false;
+
+	const struct ms7d98_mystic_zone_cfg *src =
+		(mystic_cfg->ctrl_mode == MS7D98_RGB_CTRL_PER_HEADER) ?
+		&mystic_cfg->jargb1 : &mystic_cfg->sync;
+
+	return ms7d98_zone_to_ene_dram_plan(src, MS7D98_RGB_MODE_MAX, out_plan);
 }
 
 #endif /* MSI_MS7D98_OEM_FEATURES_H */

@@ -51,6 +51,11 @@ static const struct sm_object exp_dimm_b2 = SM_DECLARE_COMMENT({
 	.ui_helptext	= "Channel 1 DIMM 1 (SMBus 0x53, primary Channel B slot) module details.",
 }, WITH_CALLBACK(ms7d98_explorer_dimm_b2_cb));
 
+static const struct sm_object exp_dram_rgb = SM_DECLARE_COMMENT({
+	.ui_name	= "DRAM RGB Lighting",
+	.ui_helptext	= "Detected SMBus DDR5 RGB LED controllers (0x70..0x77, e.g. G.Skill Trident Z5 / ENE 6K5830).",
+}, WITH_CALLBACK(ms7d98_explorer_dram_rgb_cb));
+
 static const struct sm_object exp_pcie1 = SM_DECLARE_COMMENT({
 	.ui_name	= "PCI_E1 Slot",
 	.ui_helptext	= "CPU primary x16 PCIe slot (00:01.0) negotiated link speed/width and device.",
@@ -86,6 +91,7 @@ static struct sm_obj_form board_explorer = {
 		&exp_dimm_a2,
 		&exp_dimm_b1,
 		&exp_dimm_b2,
+		&exp_dram_rgb,
 		&exp_pcie1,
 		&exp_m2,
 		&exp_pch_slots,
@@ -498,6 +504,14 @@ static const struct sm_object turbo_mode = SM_DECLARE_BOOL({
 	.default_value	= true,
 });
 
+static const struct sm_object energy_efficient_turbo = SM_DECLARE_BOOL({
+	.opt_name	= "energy_efficient_turbo",
+	.ui_name	= "Energy Efficient Turbo & Race To Halt",
+	.ui_helptext	= "Opportunistically balance P-core boost voltage/frequency for efficiency."
+			  " Disable for deterministic maximum turbo ramp response.",
+	.default_value	= true,
+});
+
 static const struct sm_object eist_hwp = SM_DECLARE_BOOL({
 	.opt_name	= "eist_hwp",
 	.ui_name	= "Intel SpeedStep (EIST) & Speed Shift (HWP)",
@@ -606,6 +620,62 @@ static const struct sm_object peg_gen5 = SM_DECLARE_ENUM({
 	},
 });
 
+static const struct sm_object rebar_mode = SM_DECLARE_ENUM({
+	.opt_name	= "rebar_mode",
+	.ui_name	= "PCIe Resizable BAR (Re-Size BAR Support)",
+	.ui_helptext	= "Allow discrete GPUs to map full VRAM Above-4G (8 - 32 GiB) instead"
+			  " of a legacy 256 MiB window. Disable only for legacy OS/GPU compatibility.",
+	.default_value	= MS7D98_REBAR_AUTO_32G,
+	.values		= (const struct sm_enum_value[]) {
+		{ "Enabled - Auto (Up to 32 GiB, Default)", MS7D98_REBAR_AUTO_32G },
+		{ "Enabled - Cap at 16 GiB", MS7D98_REBAR_CAP_16G },
+		{ "Enabled - Cap at 8 GiB", MS7D98_REBAR_CAP_8G },
+		{ "Disabled (Legacy 256 MiB BAR)", MS7D98_REBAR_DISABLED },
+		SM_ENUM_VALUE_END
+	},
+});
+
+#define MS7D98_PCIE_GEN4_SPEED_VALUES \
+	{ "Auto (PCIe Gen4 16 GT/s, Default)", 0 }, \
+	{ "Gen4 (16 GT/s)", 4 }, \
+	{ "Gen3 (8 GT/s - Riser Cable Safe)", 3 }, \
+	{ "Gen2 (5 GT/s)", 2 }, \
+	{ "Gen1 (2.5 GT/s)", 1 }
+
+static const struct sm_object pci_e3_speed = SM_DECLARE_ENUM({
+	.opt_name	= "pci_e3_speed",
+	.ui_name	= "PCI_E3 (PCH x4 Expansion Slot) Max Speed",
+	.ui_helptext	= "Cap link speed on the secondary full-length PCI_E3 x4 slot (PCH RP5)."
+			  " Set Gen3 if using an unshielded PCIe riser cable.",
+	.default_value	= 0,
+	.values		= (const struct sm_enum_value[]) {
+		MS7D98_PCIE_GEN4_SPEED_VALUES,
+		SM_ENUM_VALUE_END
+	},
+});
+
+static const struct sm_object m2_1_speed = SM_DECLARE_ENUM({
+	.opt_name	= "m2_1_speed",
+	.ui_name	= "M2_1 (CPU NVMe Slot) Max Speed",
+	.ui_helptext	= "Cap link speed on the primary CPU-attached M2_1 NVMe slot (00:06.0).",
+	.default_value	= 0,
+	.values		= (const struct sm_enum_value[]) {
+		MS7D98_PCIE_GEN4_SPEED_VALUES,
+		SM_ENUM_VALUE_END
+	},
+});
+
+static const struct sm_object m2_2_speed = SM_DECLARE_ENUM({
+	.opt_name	= "m2_2_speed",
+	.ui_name	= "M2_2 (PCH NVMe Slot) Max Speed",
+	.ui_helptext	= "Cap link speed on the secondary PCH-attached M2_2 NVMe slot (PCH RP25).",
+	.default_value	= 0,
+	.values		= (const struct sm_enum_value[]) {
+		MS7D98_PCIE_GEN4_SPEED_VALUES,
+		SM_ENUM_VALUE_END
+	},
+});
+
 static struct sm_obj_form performance = {
 	.ui_name = "Performance",
 	.obj_list = (const struct sm_object *[]) {
@@ -625,15 +695,20 @@ static struct sm_obj_form performance = {
 		&active_e_cores,
 		&hyper_threading,
 		&turbo_mode,
+		&energy_efficient_turbo,
 		&eist_hwp,
 		&cpu_cstates,
 		&cpu_c1e,
 		&pkg_cstate_limit,
 		&cpu_max_temp_c,
+		&rebar_mode,
 		&pcie_aspm_mode,
 		&pciexp_speed,
 		&peg_status,
 		&peg_gen5,
+		&pci_e3_speed,
+		&m2_1_speed,
+		&m2_2_speed,
 		NULL
 	},
 };
@@ -1142,6 +1217,14 @@ static const struct sm_object sata_hotplug = SM_DECLARE_BOOL({
 	.default_value	= false,
 }, WITH_DEP_VALUES(&sata_controller, 1));
 
+static const struct sm_object sata_alpm = SM_DECLARE_BOOL({
+	.opt_name	= "sata_alpm",
+	.ui_name	= "SATA Aggressive Link Power Management (ALPM)",
+	.ui_helptext	= "Allow AHCI SATA links to enter slumber/partial power states when idle."
+			  " Disabled by default for maximum older SATA SSD/HDD compatibility.",
+	.default_value	= false,
+}, WITH_DEP_VALUES(&sata_controller, 1));
+
 static const struct sm_object vmd_enable = SM_DECLARE_BOOL({
 	.opt_name	= "vmd_enable",
 	.ui_name	= "Intel VMD RAID Controller (00:0e.0)",
@@ -1194,6 +1277,7 @@ static struct sm_obj_form devices_leds = {
 		&onboard_audio,
 		&sata_controller,
 		&sata_hotplug,
+		&sata_alpm,
 		&vmd_enable,
 		&parallel_port,
 		&power_led_mode,
@@ -1603,6 +1687,111 @@ static const struct sm_object mystic_jargb2_leds = SM_DECLARE_NUMBER({
 	.step		= 1,
 }, WITH_DEP_VALUES(&mystic_ctrl_mode, MS7D98_RGB_CTRL_SYNC_ALL, MS7D98_RGB_CTRL_PER_HEADER));
 
+/* --- SMBus DDR5 DRAM RGB Lighting (G.Skill Trident Z / Trident Z5 / ENE 6K5830) --- */
+static const struct sm_object mystic_dram_status = SM_DECLARE_COMMENT({
+	.ui_name	= "DRAM RGB (SMBus)",
+	.ui_helptext	= "Live PCH SMBus (00:1f.4) DRAM RGB controller detection status across"
+			  " addresses 0x70..0x77 (G.Skill Trident Z / Trident Z5 / ENE 6K5830).",
+}, WITH_CALLBACK(ms7d98_explorer_dram_rgb_cb));
+
+static const struct sm_object dram_rgb_ctrl = SM_DECLARE_ENUM({
+	.opt_name	= "dram_rgb_ctrl",
+	.ui_name	= "DRAM RGB Lighting Control (SMBus)",
+	.ui_helptext	= "Controls RGB DDR5 memory modules (such as G.Skill Trident Z5 RGB and"
+			  " ENE 6K5830 / Aura DRAM) over PCH SMBus 0x70..0x77 with live BIOS"
+			  " preview. Sync matches the Mystic Light theme above; Independent sets"
+			  " a dedicated RAM effect & color; OS Controlled leaves OpenRGB / G.Skill"
+			  " lighting untouched.",
+	.default_value	= MS7D98_DRAM_RGB_SYNC_MYSTIC,
+	.values		= (const struct sm_enum_value[]) {
+		{ "Sync with Mystic Light Effect & Color (Default)", MS7D98_DRAM_RGB_SYNC_MYSTIC },
+		{ "Independent DRAM RGB Effect & Color", MS7D98_DRAM_RGB_INDEPENDENT },
+		{ "Keep Current / OS Controlled (G.Skill / OpenRGB)", MS7D98_DRAM_RGB_PASSTHROUGH },
+		SM_ENUM_VALUE_END
+	},
+});
+
+static const struct sm_object dram_rgb_mode = SM_DECLARE_ENUM({
+	.opt_name	= "dram_rgb_mode",
+	.ui_name	= "DRAM RGB Lighting Effect",
+	.ui_helptext	= "Hardware autonomous lighting animation on installed SMBus RGB DIMMs.",
+	.default_value	= MS7D98_RGB_RAINBOW_WAVE,
+	.values		= (const struct sm_enum_value[]) {
+		{ "Rainbow Flow (Default)", MS7D98_RGB_RAINBOW_WAVE },
+		{ "Static Color", MS7D98_RGB_STATIC },
+		{ "Breathing", MS7D98_RGB_BREATHING },
+		{ "Smooth Color Cycle", MS7D98_RGB_COLOR_CYCLE },
+		{ "Flashing", MS7D98_RGB_FLASHING },
+		{ "Chase Fade (Single Color Comet)", MS7D98_DRAM_RGB_CHASE_FADE },
+		{ "Rainbow Chase (Multi-Color Comet)", MS7D98_DRAM_RGB_RAINBOW_CHASE },
+		{ "Off (DRAM LEDs Dark)", MS7D98_RGB_OFF },
+		SM_ENUM_VALUE_END
+	},
+}, WITH_DEP_VALUES(&dram_rgb_ctrl, MS7D98_DRAM_RGB_INDEPENDENT));
+
+static const struct sm_object dram_rgb_speed = SM_DECLARE_ENUM({
+	.opt_name	= "dram_rgb_speed",
+	.ui_name	= "DRAM RGB Animation Speed",
+	.ui_helptext	= "Hardware animation speed on installed SMBus RGB DIMMs.",
+	.default_value	= 2,
+	.values		= (const struct sm_enum_value[]) {
+		MYSTIC_SPEED_ENUM_LIST,
+		SM_ENUM_VALUE_END
+	},
+}, WITH_DEP_VALUES(&dram_rgb_ctrl, MS7D98_DRAM_RGB_INDEPENDENT));
+
+static const struct sm_object dram_rgb_brightness = SM_DECLARE_ENUM({
+	.opt_name	= "dram_rgb_brightness",
+	.ui_name	= "DRAM RGB Brightness",
+	.ui_helptext	= "Color intensity scaling for Static, Breathing, Flashing, and Chase Fade modes.",
+	.default_value	= 10,
+	.values		= (const struct sm_enum_value[]) {
+		MYSTIC_BRIGHTNESS_ENUM_LIST,
+		SM_ENUM_VALUE_END
+	},
+}, WITH_DEP_VALUES(&dram_rgb_ctrl, MS7D98_DRAM_RGB_INDEPENDENT));
+
+static const struct sm_object dram_rgb_color = SM_DECLARE_ENUM({
+	.opt_name	= "dram_rgb_color",
+	.ui_name	= "DRAM RGB Color",
+	.ui_helptext	= "Color preset or Custom RGB (0-255) for Static, Breathing, Flashing, and Chase Fade.",
+	.default_value	= MS7D98_RGB_COLOR_CYBER_CYAN,
+	.values		= (const struct sm_enum_value[]) {
+		MYSTIC_COLOR_ENUM_LIST,
+		SM_ENUM_VALUE_END
+	},
+}, WITH_DEP_VALUES(&dram_rgb_ctrl, MS7D98_DRAM_RGB_INDEPENDENT));
+
+static const struct sm_object dram_rgb_r = SM_DECLARE_NUMBER({
+	.opt_name	= "dram_rgb_r",
+	.ui_name	= "DRAM RGB Custom Red (0 - 255)",
+	.ui_helptext	= "DRAM RGB Red intensity (0 - 255).",
+	.default_value	= 0,
+	.min		= 0,
+	.max		= 255,
+	.step		= 5,
+}, WITH_DEP_VALUES(&dram_rgb_color, MS7D98_RGB_COLOR_CUSTOM));
+
+static const struct sm_object dram_rgb_g = SM_DECLARE_NUMBER({
+	.opt_name	= "dram_rgb_g",
+	.ui_name	= "DRAM RGB Custom Green (0 - 255)",
+	.ui_helptext	= "DRAM RGB Green intensity (0 - 255).",
+	.default_value	= 255,
+	.min		= 0,
+	.max		= 255,
+	.step		= 5,
+}, WITH_DEP_VALUES(&dram_rgb_color, MS7D98_RGB_COLOR_CUSTOM));
+
+static const struct sm_object dram_rgb_b = SM_DECLARE_NUMBER({
+	.opt_name	= "dram_rgb_b",
+	.ui_name	= "DRAM RGB Custom Blue (0 - 255)",
+	.ui_helptext	= "DRAM RGB Blue intensity (0 - 255).",
+	.default_value	= 255,
+	.min		= 0,
+	.max		= 255,
+	.step		= 5,
+}, WITH_DEP_VALUES(&dram_rgb_color, MS7D98_RGB_COLOR_CUSTOM));
+
 static const struct sm_object mystic_light_usb_port = SM_DECLARE_BOOL({
 	.opt_name	= "mystic_light_usb_port",
 	.ui_name	= "Mystic Light USB Port (1462:7d98)",
@@ -1647,6 +1836,15 @@ static struct sm_obj_form mystic_light_rgb = {
 		&mystic_jargb2_b,
 		&mystic_jargb1_leds,
 		&mystic_jargb2_leds,
+		&mystic_dram_status,
+		&dram_rgb_ctrl,
+		&dram_rgb_mode,
+		&dram_rgb_speed,
+		&dram_rgb_brightness,
+		&dram_rgb_color,
+		&dram_rgb_r,
+		&dram_rgb_g,
+		&dram_rgb_b,
 		&mystic_light_usb_port,
 		NULL
 	},
@@ -1799,12 +1997,28 @@ static const struct sm_object boot_timeout_sec = SM_DECLARE_ENUM({
 	},
 });
 
+static const struct sm_object bootup_numlock = SM_DECLARE_BOOL({
+	.opt_name	= "bootup_numlock",
+	.ui_name	= "Bootup NumLock State",
+	.ui_helptext	= "Turn keyboard NumLock LED and numeric keypad mode ON automatically at POST.",
+	.default_value	= true,
+});
+
+static const struct sm_object tco_watchdog = SM_DECLARE_BOOL({
+	.opt_name	= "tco_watchdog",
+	.ui_name	= "PCH TCO Hardware Watchdog (iTCO_wdt)",
+	.ui_helptext	= "Enable the Intel PCH TCO hardware watchdog timer for OS supervision.",
+	.default_value	= true,
+});
+
 static struct sm_obj_form platform = {
 	.ui_name = "Platform",
 	.obj_list = (const struct sm_object *[]) {
 		&bios_ui_mode,
 		&edk2_serial_console,
 		&boot_timeout_sec,
+		&bootup_numlock,
+		&tco_watchdog,
 		&me_state,
 		&me_state_counter,
 		&legacy_8254_timer,
@@ -1851,11 +2065,47 @@ static const struct sm_object spi_bios_lock = SM_DECLARE_BOOL({
 	.default_value	= false,
 });
 
+static const struct sm_object tpm_mode = SM_DECLARE_ENUM({
+	.opt_name	= "tpm_mode",
+	.ui_name	= "Trusted Computing (TPM 2.0 Device)",
+	.ui_helptext	= "Selects Intel PTT (integrated CSME fTPM 2.0 at 0xfed40000 for Windows 11,"
+			  " systemd-cryptenroll, and Measured Boot), a discrete TPM 2.0 module on"
+			  " JTPM1, or disables TPM 2.0.",
+	.default_value	= MS7D98_TPM_INTEL_PTT,
+	.values		= (const struct sm_enum_value[]) {
+		{ "Intel PTT (Integrated fTPM 2.0, Default)", MS7D98_TPM_INTEL_PTT },
+		{ "Discrete TPM 2.0 Module (JTPM1 Header)", MS7D98_TPM_DTPM_JTPM1 },
+		{ "Disabled", MS7D98_TPM_DISABLED },
+		SM_ENUM_VALUE_END
+	},
+});
+
+static const struct sm_object cpu_vmx = SM_DECLARE_BOOL({
+	.opt_name	= "cpu_vmx",
+	.ui_name	= "Intel Virtualization Technology (VMX / VT-x)",
+	.ui_helptext	= "Enable hardware CPU virtualization extensions for KVM, QEMU, Hyper-V, and Docker.",
+	.default_value	= true,
+});
+
+static const struct sm_object spd_write_disable = SM_DECLARE_BOOL({
+	.opt_name	= "spd_write_disable",
+	.ui_name	= "SMBus DDR5 SPD Write Lockdown",
+	.ui_helptext	= "Keep disabled (MSI DDR5 default) so Linux spd5118 can select SPD5118"
+			  " register pages for live DDR5 DIMM temperatures and OS lighting tools"
+			  " (OpenRGB / G.Skill Trident Z Lighting Control) can access SMBus cleanly"
+			  " (SPD EEPROM blocks remain write-protected in the DIMM hub). Enable to"
+			  " block all SMBus 0x50-0x57 writes in PCH hardware.",
+	.default_value	= false,
+});
+
 static struct sm_obj_form security = {
 	.ui_name = "Security",
 	.obj_list = (const struct sm_object *[]) {
+		&tpm_mode,
+		&cpu_vmx,
 		&intel_tme,
 		&spi_bios_lock,
+		&spd_write_disable,
 		&chassis_status,
 		&chassis_intrusion,
 		NULL

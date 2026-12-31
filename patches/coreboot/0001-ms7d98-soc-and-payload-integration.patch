@@ -11,6 +11,27 @@ index a6dd57d089..bc694813df 100644
  
  logo: $(EDK2_PATH)
  ifneq ($(CONFIG_EDK2_CBFS_ASSETS),y)
+diff --git a/src/acpi/acpi.c b/src/acpi/acpi.c
+index 748ba53076..76d4199336 100644
+--- a/src/acpi/acpi.c
++++ b/src/acpi/acpi.c
+@@ -38,6 +38,7 @@
+ #include <drivers/crb/tpm.h>
+ #endif
+ #include <drivers/uart/pl011.h>
++#include <security/tpm/tspi.h>
+ #include <security/tpm/tss.h>
+ #include <string.h>
+ #include <types.h>
+@@ -273,7 +274,7 @@ static void acpi_create_tpm2(acpi_header_t *header, void *unused)
+ 	u32 start_method;
+ 	uint8_t method_params[sizeof(tpm2->msp)] = { 0 };
+ 
+-	if (tlcl_get_family() != TPM_2)
++	if ((CONFIG(TPM) && !platform_tpm_enabled()) || tlcl_get_family() != TPM_2)
+ 		return;
+ 
+ 	const bool have_crb_tpm = CONFIG(CRB_TPM) || CONFIG(AMD_CRB_FTPM) ||
 diff --git a/src/arch/x86/include/arch/cbconfig.h b/src/arch/x86/include/arch/cbconfig.h
 index 3779646e9a..cd2cda2bef 100644
 --- a/src/arch/x86/include/arch/cbconfig.h
@@ -23,8 +44,131 @@ index 3779646e9a..cd2cda2bef 100644
 +#define COREBOOT_TABLE_SIZE 0x10000
  
  #endif
+diff --git a/src/arch/x86/smbios.c b/src/arch/x86/smbios.c
+index eec5dec713..6a23f8f578 100644
+--- a/src/arch/x86/smbios.c
++++ b/src/arch/x86/smbios.c
+@@ -4,7 +4,9 @@
+ #include <console/console.h>
+ #include <arch/cpu.h>
+ #include <cpu/x86/name.h>
++#include <device/device.h>
+ #include <stdio.h>
++#include <string.h>
+ 
+ static int smbios_cpu_vendor(u8 *start)
+ {
+@@ -72,9 +74,76 @@ static int get_socket_type(void)
+ 
+ unsigned int __weak smbios_processor_family(struct cpuid_result res)
+ {
++	if (cpu_have_cpuid() && cpu_cpuid_extended_level() >= 0x80000004) {
++		u32 brand[13];
++		int j = 0;
++
++		for (int i = 0; i < 3; i++) {
++			const struct cpuid_result b = cpuid(0x80000002 + i);
++			brand[j++] = b.eax;
++			brand[j++] = b.ebx;
++			brand[j++] = b.ecx;
++			brand[j++] = b.edx;
++		}
++		brand[12] = 0;
++		const char *s = (const char *)brand;
++
++		if (strstr(s, "Xeon"))
++			return SMBIOS_PROCESSOR_FAMILY_XEON;
++		if (strstr(s, "Core")) {
++			if (strstr(s, "i9") || strstr(s, "Ultra 9"))
++				return SMBIOS_PROCESSOR_FAMILY_INTEL_CORE_I9;
++			if (strstr(s, "i7") || strstr(s, "Ultra 7"))
++				return SMBIOS_PROCESSOR_FAMILY_INTEL_CORE_I7;
++			if (strstr(s, "i5") || strstr(s, "Ultra 5"))
++				return SMBIOS_PROCESSOR_FAMILY_INTEL_CORE_I5;
++			if (strstr(s, "i3") || strstr(s, "Ultra 3"))
++				return SMBIOS_PROCESSOR_FAMILY_INTEL_CORE_I3;
++		}
++		if (strstr(s, "Celeron"))
++			return SMBIOS_PROCESSOR_FAMILY_CELERON;
++		if (strstr(s, "Pentium"))
++			return SMBIOS_PROCESSOR_FAMILY_PENTIUM;
++	}
++
+ 	return (res.eax > 0) ? SMBIOS_PROCESSOR_FAMILY_PENTIUM_PRO : SMBIOS_PROCESSOR_FAMILY_INTEL486;
+ }
+ 
++static bool count_package_apic_topology(unsigned int pkg_id, uint32_t *out_cores,
++					uint32_t *out_threads)
++{
++	uint64_t seen_cores[16] = { 0 };
++	uint32_t cores = 0;
++	uint32_t threads = 0;
++	unsigned int max_core_id = 0;
++
++	for (const struct device *cpu = all_devices; cpu; cpu = cpu->next) {
++		if (cpu->path.type != DEVICE_PATH_APIC || !cpu->enabled)
++			continue;
++		if (cpu->path.apic.package_id != pkg_id)
++			continue;
++
++		threads++;
++		const unsigned int cid = cpu->path.apic.core_id_within_package;
++		if (cid > max_core_id)
++			max_core_id = cid;
++		if (cid < ARRAY_SIZE(seen_cores) * 64U) {
++			const uint64_t mask = 1ULL << (cid & 63U);
++			if (!(seen_cores[cid >> 6] & mask)) {
++				seen_cores[cid >> 6] |= mask;
++				cores++;
++			}
++		}
++	}
++
++	if (threads == 0 || (threads > 2 && max_core_id == 0))
++		return false;
++
++	*out_cores = cores;
++	*out_threads = threads;
++	return true;
++}
++
+ static size_t get_number_of_caches(size_t max_logical_cpus_sharing_cache)
+ {
+ 	size_t number_of_cpus_per_package = 0;
+@@ -123,6 +192,7 @@ int smbios_write_type4(unsigned long *current, int handle)
+ 	struct smbios_type4 *t = smbios_carve_table(*current, SMBIOS_PROCESSOR_INFORMATION,
+ 						    sizeof(*t), handle);
+ 
++	const unsigned int pkg_id = cnt;
+ 	snprintf(buf, sizeof(buf), "CPU%d", cnt++);
+ 	t->socket_designation = smbios_add_string(t->eos, buf);
+ 
+@@ -140,12 +210,18 @@ int smbios_write_type4(unsigned long *current, int handle)
+ 	}
+ 	t->processor_type = SMBIOS_PROCESSOR_TYPE_CENTRAL;
+ 	/*
+-	 * If CPUID leaf 11 is available, calculate "core count" by dividing
+-	 * SMT_ID (logical processors in a core) by Core_ID (number of cores).
+-	 * This seems to be the way to arrive to a number of cores mentioned on
+-	 * ark.intel.com.
++	 * Prefer counting distinct physical cores (core_id_within_package) and
++	 * active threads from the enumerated APIC topology, which handles
++	 * heterogeneous/hybrid x86 CPUs (e.g. Intel P-cores with 2 threads +
++	 * E-cores with 1 thread) as well as disabled cores or SMT accurately.
+ 	 */
+-	if (cpu_have_cpuid() && cpuid_get_max_func() >= 0xb) {
++	uint32_t topo_cores = 0, topo_threads = 0;
++	if (count_package_apic_topology(pkg_id, &topo_cores, &topo_threads)) {
++		t->core_count2 = topo_cores;
++		t->core_count = t->core_count2 > 0xff ? 0xff : t->core_count2;
++		t->thread_count2 = topo_threads;
++		t->thread_count = t->thread_count2 > 0xff ? 0xff : t->thread_count2;
++	} else if (cpu_have_cpuid() && cpuid_get_max_func() >= 0xb) {
+ 		uint32_t leaf_b_cores = 0, leaf_b_threads = 0;
+ 		res = cpuid_ext(0xb, 1);
+ 		leaf_b_cores = res.ebx;
 diff --git a/src/device/pci_device.c b/src/device/pci_device.c
-index cc3cd28eca..45973caca1 100644
+index cc3cd28eca..f6baca1173 100644
 --- a/src/device/pci_device.c
 +++ b/src/device/pci_device.c
 @@ -182,6 +182,11 @@ struct resource *pci_get_resource(struct device *dev, unsigned long index)
@@ -39,6 +183,108 @@ index cc3cd28eca..45973caca1 100644
  		} else {
  			/* Invalid value. */
  			printk(BIOS_ERR, "Broken BAR with value %lx\n", attr);
+@@ -382,10 +387,23 @@ static void pci_store_rebar_size(const struct device *dev,
+ 			    num_bits << PCI_REBAR_CTRL_SIZE_SHIFT);
+ }
+ 
++unsigned int __weak pci_max_resizable_bar_bits(const struct device *dev)
++{
++#if CONFIG(PCIEXP_SUPPORT_RESIZABLE_BARS)
++	return CONFIG_PCIEXP_DEFAULT_MAX_RESIZABLE_BAR_BITS;
++#else
++	return 0;
++#endif
++}
++
+ static void configure_adjustable_base(const struct device *dev,
+ 				      unsigned long index,
+ 				      struct resource *res)
+ {
++	const unsigned int max_rebar_bits = pci_max_resizable_bar_bits(dev);
++	if (max_rebar_bits < 20)
++		return;
++
+ 	/*
+ 	 * Excerpt from an implementation note from the PCIe spec:
+ 	 *
+@@ -408,13 +426,13 @@ static void configure_adjustable_base(const struct device *dev,
+ 		return;
+ 
+ 	int max_requested_bits = __fls64(size_mask);
+-	if (max_requested_bits > CONFIG_PCIEXP_DEFAULT_MAX_RESIZABLE_BAR_BITS) {
++	if ((unsigned int)max_requested_bits > max_rebar_bits) {
+ 		printk(BIOS_WARNING, "Device %s requests a BAR with"
+ 		       " %u bits of address space, which coreboot is not"
+ 		       " configured to hand out, truncating to %u bits\n",
+ 		       dev_path(dev), max_requested_bits,
+-		       CONFIG_PCIEXP_DEFAULT_MAX_RESIZABLE_BAR_BITS);
+-		max_requested_bits = CONFIG_PCIEXP_DEFAULT_MAX_RESIZABLE_BAR_BITS;
++		       max_rebar_bits);
++		max_requested_bits = (int)max_rebar_bits;
+ 	}
+ 
+ 	if (!(res->flags & IORESOURCE_PCI64) && max_requested_bits > 32) {
+diff --git a/src/device/pci_rom.c b/src/device/pci_rom.c
+index 096404f757..cac47ce38f 100644
+--- a/src/device/pci_rom.c
++++ b/src/device/pci_rom.c
+@@ -1,6 +1,8 @@
+ /* SPDX-License-Identifier: GPL-2.0-only */
+ 
++#include <acpi/acpi_device.h>
+ #include <acpi/acpigen.h>
++#include <acpi/acpigen_pci.h>
+ #include <bootmode.h>
+ #include <cbfs.h>
+ #include <cbmem.h>
+@@ -394,15 +396,43 @@ void pci_rom_ssdt(const struct device *device)
+ 		}
+ 	}
+ 
+-	const char *scope = acpi_device_path(device);
+-	if (!scope) {
++	if (acpi_device_name(device)) {
++		const char *scope = acpi_device_path(device);
++		if (!scope) {
++			printk(BIOS_ERR, "%s: Missing ACPI scope\n", dev_path(device));
++			return;
++		}
++
++		/* write _ROM method under existing DSDT device scope */
++		acpigen_write_scope(scope);
++		acpigen_write_rom((void *)rom, cbrom_length);
++		acpigen_pop_len(); /* pop scope */
++		return;
++	}
++
++	/*
++	 * Dynamically enumerated discrete PCIe display devices (e.g. a dGPU
++	 * behind PEG1 or a PCH root port) do not have a static DSDT Device()
++	 * entry. Emit a child Device(Dxxf) with _ADR and _ROM inside the
++	 * parent bridge's ACPI scope so ACPICA resolves the scope cleanly and
++	 * OS GPU drivers can evaluate _ROM via the PCI companion ACPI node.
++	 */
++	const char *parent_scope = acpi_device_scope(device);
++	if (!parent_scope || device->path.type != DEVICE_PATH_PCI) {
+ 		printk(BIOS_ERR, "%s: Missing ACPI scope\n", dev_path(device));
+ 		return;
+ 	}
+ 
+-	/* write _ROM method */
+-	acpigen_write_scope(scope);
++	char dev_name[5];
++	snprintf(dev_name, sizeof(dev_name), "D%02X%X",
++		 PCI_SLOT(device->path.pci.devfn),
++		 PCI_FUNC(device->path.pci.devfn));
++
++	acpigen_write_scope(parent_scope);
++	acpigen_write_device(dev_name);
++	acpigen_write_ADR_pci_device(device);
+ 	acpigen_write_rom((void *)rom, cbrom_length);
++	acpigen_pop_len(); /* pop device */
+ 	acpigen_pop_len(); /* pop scope */
+ }
+ #endif
 diff --git a/src/drivers/crb/tis.c b/src/drivers/crb/tis.c
 index 3577af14b9..2c4194e6df 100644
 --- a/src/drivers/crb/tis.c
@@ -52,6 +298,27 @@ index 3577af14b9..2c4194e6df 100644
  			return NULL;
  		}
  		printk(BIOS_DEBUG, "%s: Intel PTT is active.\n", __func__);
+diff --git a/src/drivers/tpm/tpm.c b/src/drivers/tpm/tpm.c
+index f284146b9e..82106e5462 100644
+--- a/src/drivers/tpm/tpm.c
++++ b/src/drivers/tpm/tpm.c
+@@ -4,8 +4,16 @@
+ #include <bootstate.h>
+ #include <security/tpm/tspi.h>
+ 
++bool __weak platform_tpm_enabled(void)
++{
++	return true;
++}
++
+ static void init_tpm_dev(void *unused)
+ {
++	if (!platform_tpm_enabled())
++		return;
++
+ 	bool s3resume = acpi_is_wakeup_s3();
+ 	tpm_setup(s3resume);
+ }
 diff --git a/src/drivers/uart/uart8250io.c b/src/drivers/uart/uart8250io.c
 index 317012b8cc..60c326b73c 100644
 --- a/src/drivers/uart/uart8250io.c
@@ -151,6 +418,90 @@ index 317012b8cc..60c326b73c 100644
  }
  
  enum cb_err fill_lb_serial(struct lb_serial *serial)
+diff --git a/src/include/device/pci.h b/src/include/device/pci.h
+index 83d6628fa7..d493b8af7e 100644
+--- a/src/include/device/pci.h
++++ b/src/include/device/pci.h
+@@ -131,6 +131,7 @@ static inline int pci_base_address_is_memory_space(unsigned int attr)
+ }
+ 
+ void pci_dev_disable_bus_master(const struct device *dev);
++unsigned int pci_max_resizable_bar_bits(const struct device *dev);
+ 
+ static __always_inline
+ #if ENV_PCI_SIMPLE_DEVICE
+diff --git a/src/include/smbios.h b/src/include/smbios.h
+index d06612293a..589fe2facf 100644
+--- a/src/include/smbios.h
++++ b/src/include/smbios.h
+@@ -602,8 +602,14 @@ enum smbios_processor_upgrade_field {
+ #define SMBIOS_PROCESSOR_FAMILY_OTHER			0x01
+ #define SMBIOS_PROCESSOR_FAMILY_UNKNOWN			0x02
+ #define SMBIOS_PROCESSOR_FAMILY_INTEL486		0x06
++#define SMBIOS_PROCESSOR_FAMILY_PENTIUM			0x0b
+ #define SMBIOS_PROCESSOR_FAMILY_PENTIUM_PRO		0x0c
++#define SMBIOS_PROCESSOR_FAMILY_CELERON			0x0f
+ #define SMBIOS_PROCESSOR_FAMILY_XEON			0xb3
++#define SMBIOS_PROCESSOR_FAMILY_INTEL_CORE_I7		0xc6
++#define SMBIOS_PROCESSOR_FAMILY_INTEL_CORE_I5		0xcd
++#define SMBIOS_PROCESSOR_FAMILY_INTEL_CORE_I3		0xce
++#define SMBIOS_PROCESSOR_FAMILY_INTEL_CORE_I9		0xda
+ #define SMBIOS_PROCESSOR_FAMILY_FROM_FAMILY2		0xfe
+ 
+ /* defines for processor family 2 */
+diff --git a/src/security/tpm/tspi.h b/src/security/tpm/tspi.h
+index b0355a0a10..43e2ef7d03 100644
+--- a/src/security/tpm/tspi.h
++++ b/src/security/tpm/tspi.h
+@@ -156,6 +156,13 @@ tpm_result_t tpm_extend_pcr(int pcr, enum vb2_hash_algorithm digest_algo,
+  */
+ tpm_result_t tpm_clear_and_reenable(void);
+ 
++#include <stdbool.h>
++
++/**
++ * Optional board/platform hook to report whether TPM initialization is enabled.
++ */
++bool platform_tpm_enabled(void);
++
+ /**
+  * Start the TPM and establish the root of trust.
+  * @param s3flag tells the tpm setup if we wake up from a s3 state on x86
+diff --git a/src/soc/intel/alderlake/Kconfig b/src/soc/intel/alderlake/Kconfig
+index 841a986820..fd3b42f4d7 100644
+--- a/src/soc/intel/alderlake/Kconfig
++++ b/src/soc/intel/alderlake/Kconfig
+@@ -66,7 +66,8 @@ config SOC_INTEL_ALDERLAKE
+ 	select SOC_INTEL_COMMON_BLOCK_GPIO_DUAL_ROUTE_SUPPORT
+ 	select SOC_INTEL_COMMON_BLOCK_GPIO_HAS_PLTRST_PAD
+ 	select SOC_INTEL_COMMON_BLOCK_GPIO_LOCK_PLTRST_PAD
+-	select SOC_INTEL_COMMON_BLOCK_GPIO_LOCK_USING_SBI
++	select SOC_INTEL_COMMON_BLOCK_GPIO_LOCK_USING_PCR if SOC_INTEL_ALDERLAKE_PCH_S
++	select SOC_INTEL_COMMON_BLOCK_GPIO_LOCK_USING_SBI if !SOC_INTEL_ALDERLAKE_PCH_S
+ 	select SOC_INTEL_COMMON_BLOCK_GPIO_IOSTANDBY
+ 	select SOC_INTEL_COMMON_BLOCK_GSPI_VERSION_2
+ 	select SOC_INTEL_COMMON_BLOCK_SCS if SOC_INTEL_ALDERLAKE_PCH_N
+@@ -161,6 +162,7 @@ config SOC_INTEL_ALDERLAKE_PCH_P
+ 
+ config SOC_INTEL_ALDERLAKE_PCH_S
+ 	bool
++	select CPU_INTEL_SOCKET_LGA1700
+ 	select SOC_INTEL_ALDERLAKE
+ 	select HAVE_INTEL_FSP_REPO
+ 	select PLATFORM_USES_FSP2_3
+diff --git a/src/soc/intel/alderlake/chip.c b/src/soc/intel/alderlake/chip.c
+index c157d59457..3f1cdb4465 100644
+--- a/src/soc/intel/alderlake/chip.c
++++ b/src/soc/intel/alderlake/chip.c
+@@ -70,7 +70,7 @@ const char *soc_acpi_name(const struct device *dev)
+ 		}
+ 		return NULL;
+ 	}
+-	if (dev->path.type != DEVICE_PATH_PCI)
++	if (dev->path.type != DEVICE_PATH_PCI || !is_pci_dev_on_bus(dev, 0))
+ 		return NULL;
+ 
+ 	switch (dev->path.pci.devfn) {
 diff --git a/src/soc/intel/alderlake/cpu.c b/src/soc/intel/alderlake/cpu.c
 index a9c4d0ba84..8c5dedfc9c 100644
 --- a/src/soc/intel/alderlake/cpu.c
@@ -201,6 +552,91 @@ index d49daeb564..73b54d8af9 100644
  	{ .logical = PAD_RESET(RSMRST), .chipset = 0U << 30 },
  	{ .logical = PAD_RESET(DEEP), .chipset = 1U << 30 },
  	{ .logical = PAD_RESET(PLTRST), .chipset = 2U << 30 },
+diff --git a/src/soc/intel/alderlake/romstage/romstage.c b/src/soc/intel/alderlake/romstage/romstage.c
+index 108ab5246b..207b7e3563 100644
+--- a/src/soc/intel/alderlake/romstage/romstage.c
++++ b/src/soc/intel/alderlake/romstage/romstage.c
+@@ -74,6 +74,12 @@ bool skip_cse_sub_part_update(void)
+ 	return cpu_get_cpuid() != CPUID_ALDERLAKE_K0;
+ }
+ 
++bool mainboard_dimm_slot_exists(uint8_t ctrlr, uint8_t channel, uint8_t dimm);
++bool __weak mainboard_dimm_slot_exists(uint8_t ctrlr, uint8_t channel, uint8_t dimm)
++{
++	return false;
++}
++
+ /* Save the DIMM information for SMBIOS table 17 */
+ static void save_dimm_info(void)
+ {
+@@ -87,8 +93,8 @@ static void save_dimm_info(void)
+ 	const MEMORY_INFO_DATA_HOB *meminfo_hob;
+ 	const uint8_t smbios_memory_info_guid[sizeof(EFI_GUID)] = FSP_SMBIOS_MEMORY_INFO_GUID;
+ 	const uint8_t *serial_num;
+-	const char *dram_part_num = NULL;
+-	size_t dram_part_num_len = 0;
++	const char *ovrd_part_num = NULL;
++	size_t ovrd_part_num_len = 0;
+ 
+ 	/* Locate the memory info HOB, presence validated by raminit */
+ 	meminfo_hob = fsp_find_extension_hob_by_guid(
+@@ -111,9 +117,9 @@ static void save_dimm_info(void)
+ 	memset(mem_info, 0, sizeof(*mem_info));
+ 
+ 	/* Allow mainboard to override DRAM part number. */
+-	dram_part_num = mainboard_get_dram_part_num();
+-	if (dram_part_num)
+-		dram_part_num_len = strlen(dram_part_num);
++	ovrd_part_num = mainboard_get_dram_part_num();
++	if (ovrd_part_num)
++		ovrd_part_num_len = strlen(ovrd_part_num);
+ 
+ 	/* Save available DIMM information */
+ 	index = 0;
+@@ -122,17 +128,25 @@ static void save_dimm_info(void)
+ 		ctrlr_info = &meminfo_hob->Controller[node];
+ 		for (channel = 0; channel < MAX_CH && index < dimm_max; channel++) {
+ 			channel_info = &ctrlr_info->ChannelInfo[channel];
+-			if (channel_info->Status != CHANNEL_PRESENT)
+-				continue;
++			const bool ch_present = (channel_info->Status == CHANNEL_PRESENT);
+ 
+ 			for (dimm = 0; dimm < MAX_DIMM && index < dimm_max; dimm++) {
+ 				src_dimm = &channel_info->DimmInfo[dimm];
+ 				dest_dimm = &mem_info->dimm[index];
+-				if (src_dimm->Status != DIMM_PRESENT)
++				if (!ch_present || src_dimm->Status != DIMM_PRESENT) {
++					if (mainboard_dimm_slot_exists(node, channel, dimm)) {
++						dest_dimm->dimm_size = 0;
++						dest_dimm->ctrlr_num = node;
++						dest_dimm->channel_num = channel;
++						dest_dimm->dimm_num = dimm;
++						index++;
++					}
+ 					continue;
++				}
+ 
+-				/* If there is no DRAM part number overridden by
+-				 * mainboard then use original one. */
++				/* Use per-DIMM SPD part number unless overridden by mainboard. */
++				const char *dram_part_num = ovrd_part_num;
++				size_t dram_part_num_len = ovrd_part_num_len;
+ 				if (!dram_part_num) {
+ 					dram_part_num_len = sizeof(src_dimm->ModulePartNum);
+ 					dram_part_num = (const char *)
+@@ -165,6 +179,12 @@ static void save_dimm_info(void)
+ 		}
+ 	}
+ 	mem_info->dimm_cnt = index;
++	if (mainboard_dimm_slot_exists(0, 0, 0) && index > 0) {
++		mem_info->number_of_devices = index;
++		mem_info->max_capacity_mib = (uint32_t)index * 32768U;
++		mem_info->ecc_type = meminfo_hob->EccSupport ?
++				     MEMORY_ARRAY_ECC_SINGLE_BIT : MEMORY_ARRAY_ECC_NONE;
++	}
+ 	printk(BIOS_DEBUG, "%d DIMMs found\n", mem_info->dimm_cnt);
+ }
+ 
 diff --git a/src/soc/intel/common/block/cpu/cpulib.c b/src/soc/intel/common/block/cpu/cpulib.c
 index c077fb8441..43dc9166a0 100644
 --- a/src/soc/intel/common/block/cpu/cpulib.c
@@ -242,6 +678,29 @@ index 4ede773ee6..02fe51e8eb 100644
  	tdp_pl2 = tdp_pl2_override ? (tdp_pl2_override * power_unit) : ((tdp * 125) / 100);
  	/* Ensure PL2 isn't less than PL1 */
  	if (tdp_pl2 < tdp_pl1)
+diff --git a/src/soc/intel/common/feature/lockdown/lockdown.c b/src/soc/intel/common/feature/lockdown/lockdown.c
+index 7a061b7c55..b875bc8b6d 100644
+--- a/src/soc/intel/common/feature/lockdown/lockdown.c
++++ b/src/soc/intel/common/feature/lockdown/lockdown.c
+@@ -32,10 +32,15 @@ static void pmc_lockdown_config(int chipset_lockdown)
+ 		setbits32(pmcbase + SSML, SSML_SSL_EN);
+ 		setbits32(pmcbase + PM_CFG, PM_CFG_DBG_MODE_LOCK |
+ 					 PM_CFG_XRAM_READ_DISABLE);
+-	}
+ 
+-	/* Send PMC IPC to inform about both BIOS Reset and PCI enumeration done */
+-	pmc_send_bios_reset_pci_enum_done();
++		/*
++		 * Send PMC IPC to inform about both BIOS Reset and PCI enumeration done.
++		 * Desktop Alder Lake / Raptor Lake PCH-S PMC firmware does not implement
++		 * mobile IPC 0xd0 (returns INVALID_CMD 0x4).
++		 */
++		if (!CONFIG(SOC_INTEL_ALDERLAKE_PCH_S))
++			pmc_send_bios_reset_pci_enum_done();
++	}
+ }
+ 
+ static void soc_die_lockdown_cfg(void)
 diff --git a/src/soc/intel/common/pch/lockdown/lockdown.c b/src/soc/intel/common/pch/lockdown/lockdown.c
 index ff7ca959fc..7851eb3f2c 100644
 --- a/src/soc/intel/common/pch/lockdown/lockdown.c

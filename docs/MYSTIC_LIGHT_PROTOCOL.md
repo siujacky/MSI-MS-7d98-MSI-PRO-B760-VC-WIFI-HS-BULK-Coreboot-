@@ -51,3 +51,41 @@ Transferred over EP0 Control (`bmRequestType = 0xA1 / 0x21`, `bRequest = GET_REP
 | `+5`, `+6`, `+7` | `color2` (`R2`, `G2`, `B2`) | Secondary RGB color |
 | `+8` | `color_flags` | Bit 7 (`0x80`) = use custom `R/G/B` instead of built-in rainbow table; Bit 0 (`0x01`) on `Zone 74` = enable global `ALL_SYNC` across headers |
 | `+9` | `reserved` | Preserve factory byte (`0x00` / `0x04` / `0x05`) |
+
+---
+
+## 3. PCH SMBus (`00:1f.4`, I/O Base `0xEFA0`) — ENE 6K5830 / Aura DDR5 & DDR4 DRAM RGB (`0x70..0x77`)
+
+RGB DDR5 and DDR4 memory modules — including **G.Skill Trident Z5 RGB / Neo RGB / Royal RGB (DDR5)**, **G.Skill Trident Z RGB / Neo / Royal (DDR4)**, **TeamGroup T-Force Delta**, **GeIL**, and **ASUS Aura / ENE 6K5830 (`AUDA0-E6K5-0101`) DDR5** — attach directly to the **Intel PCH SMBus (`00:1f.4`)** rather than the USB Mystic Light MCU.
+
+> [!NOTE]
+> **Why G.Skill's Lighting Guide Requires BIOS SPD Write Unlocked:**
+> Intel FSP-M defaults `SmbusSpdWriteDisable = 1` (`HOSTC.SPDWD`), blocking SMBus write cycles to `0x50..0x57` (preventing Linux `spd5118` DDR5 thermal hub page selection and causing some OS SMBus lighting drivers to fail detection). In this firmware, **`Security -> SMBus DDR5 SPD Write Lockdown`** defaults to **`Disabled`** (matching OEM MSI DDR5 behavior; the DDR5 `SPD5118` hub's internal non-volatile SPD EEPROM blocks remain write-protected in hardware).
+
+### Slot-to-Address Mapping on `MS-7D98`
+
+| Physical DDR5 Slot | SPD5118 Hub + Temp Sensor | PMIC | ENE DRAM RGB Controller |
+|---|---|---|---|
+| `DIMMA1` (ChA D0) | `0x50` | `0x48` | **`0x70`** |
+| `DIMMA2` (ChA D1, Primary A) | `0x51` | `0x49` | **`0x71`** |
+| `DIMMB1` (ChB D0) | `0x52` | `0x4A` | **`0x72`** |
+| `DIMMB2` (ChB D1, Primary B) | `0x53` | `0x4B` | **`0x73`** |
+
+*(Older unmapped ENE modules boot at `0x77` and are remapped to `0x70..0x73` via `0x80F8` = slot index, `0x80F9` = `addr << 1` after passing the read-only `0xA0..0xAF` signature check.)*
+
+### Non-Destructive 4-Stage Verification & 16-Bit ENE Register Access
+
+1. **Read-Only Signature (`0xA0..0xAF`):** Perform 16 standard SMBus `Read Byte Data` reads at commands `0xA0..0xAF` (zero SMBus writes). Every genuine ENE DRAM RGB controller returns ascending `0x00, 0x01, ..., 0x0F`. Addresses `0x48..0x5F` are never probed.
+2. **16-Bit ENE Register Pointer:**
+   - **Read `reg16`:** `SMBus Write Word Data` (`cmd = 0x00`, `word = bswap16(reg16)`), then `SMBus Read Byte Data` (`cmd = 0x81`).
+   - **Write `reg16`:** `SMBus Write Word Data` (`cmd = 0x00`, `word = bswap16(reg16)`), then `SMBus Write Byte Data` (`cmd = 0x01`, `val8`).
+3. **Device Classification:** Reject if `0x1030..0x103F` starts with `"Micron"`. Read 16-byte ASCII `0x1000..0x100F` (`ENE_REG_DEVICE_NAME`):
+   - `"DIMM_LED-*"` (e.g. `"DIMM_LED-0102"` Trident Z RGB) -> V1 (`effect_reg = 0x8010`, LED count at `0x1C02`).
+   - `"AUDA*"` (e.g. `"AUDA0-E6K5-0101"` Trident Z5 / ENE 6K5830 DDR5 RGB) -> V2 (`effect_reg = 0x8160`, LED count at `0x1C02`, typically `8` or `10` LEDs per DIMM).
+4. **Effect, Speed, Color (`R, B, G` Order!), & Zero-Flash-Wear Apply:**
+   - Color buffer (`effect_reg + 3 * led`): **`+0 = Red`, `+1 = Blue`, `+2 = Green`** (note `B` before `G` in ENE hardware!), scaled by brightness (`1..10`).
+   - `0x8021` (`MODE`): `0` = Off, `1` = Static, `2` = Breathing, `3` = Flashing, `4` = Spectrum Cycle, `5` = Rainbow Flow, `7` = Chase Fade, `8` = Rainbow Chase.
+   - `0x8022` (`SPEED`, inverted): `0x03` = Slow, `0x02` = Medium, `0x00` = Fast.
+   - `0x8023` (`DIRECTION`): `0x00` = Forward.
+   - `0x8020` (`DIRECT`): `0x00` = Autonomous hardware animation engine.
+   - `0x80A0` (`APPLY`): `0x01` = Commit immediately in MCU RAM (zero 8051 flash wear; re-applied in `< 2 ms` on cold boot by coreboot `ramstage` and previewed live in BIOS Setup by EDK2 `MysticLightLib`).

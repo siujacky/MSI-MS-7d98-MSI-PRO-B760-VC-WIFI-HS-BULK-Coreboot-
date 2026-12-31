@@ -22,6 +22,7 @@ void ms7d98_explorer_dimm_a1_cb(struct sm_object *new);
 void ms7d98_explorer_dimm_a2_cb(struct sm_object *new);
 void ms7d98_explorer_dimm_b1_cb(struct sm_object *new);
 void ms7d98_explorer_dimm_b2_cb(struct sm_object *new);
+void ms7d98_explorer_dram_rgb_cb(struct sm_object *new);
 void ms7d98_explorer_pcie1_cb(struct sm_object *new);
 void ms7d98_explorer_m2_nvme_cb(struct sm_object *new);
 void ms7d98_explorer_pch_slots_cb(struct sm_object *new);

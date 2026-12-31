@@ -724,6 +724,112 @@ int main(void)
 	C(!ms7d98_build_mystic_report52_ex(&mcfg, live_factory_52, true, r52_ind),
 	  "Mystic Light Passthrough (WebHID / OpenRGB) mode leaves Feature 0x52 untouched");
 
+	/* 14. Runtime Resizable BAR Sizing, Per-Slot PCIe Speed Clamping, & 1-Shot Intel PTT State Machine */
+	C(ms7d98_resolve_rebar_bits(MS7D98_REBAR_DISABLED, 35) == 0 &&
+	  ms7d98_resolve_rebar_bits(MS7D98_REBAR_AUTO_32G, 35) == 35 &&
+	  ms7d98_resolve_rebar_bits(MS7D98_REBAR_CAP_16G, 35) == 34 &&
+	  ms7d98_resolve_rebar_bits(MS7D98_REBAR_CAP_8G, 35) == 33 &&
+	  ms7d98_resolve_rebar_bits(MS7D98_REBAR_CAP_16G, 32) == 32,
+	  "Resizable BAR resolver maps Disabled/8G/16G/32G accurately and respects build ceiling");
+
+	C(ms7d98_clamp_pcie_gen_speed(0) == 0 &&
+	  ms7d98_clamp_pcie_gen_speed(3) == 3 &&
+	  ms7d98_clamp_pcie_gen_speed(4) == 4 &&
+	  ms7d98_clamp_pcie_gen_speed(9) == 0,
+	  "Per-slot PCIe speed clamp permits Auto (0) and Gen1..Gen4 (1..4)");
+
+	bool want_ptt = false;
+	uint8_t next_att = 0xff;
+	C(ms7d98_should_toggle_ptt(MS7D98_TPM_INTEL_PTT, false, false, 0, &want_ptt, &next_att) &&
+	  want_ptt == true && next_att == 2,
+	  "Intel PTT: triggers 1-shot CSME enable (code 2) when PTT is requested but inactive");
+	C(!ms7d98_should_toggle_ptt(MS7D98_TPM_INTEL_PTT, false, false, 2, &want_ptt, &next_att) &&
+	  want_ptt == true && next_att == 2,
+	  "Intel PTT: 1-shot guard blocks infinite global-reset loop if CSME rejects PTT");
+	C(!ms7d98_should_toggle_ptt(MS7D98_TPM_INTEL_PTT, true, false, 2, &want_ptt, &next_att) &&
+	  want_ptt == true && next_att == 0,
+	  "Intel PTT: clears retry latch and skips HECI (0 ms) once CRB hardware is active");
+	C(!ms7d98_should_toggle_ptt(MS7D98_TPM_INTEL_PTT, false, true, 0, &want_ptt, &next_att) &&
+	  next_att == 0,
+	  "Intel PTT: never triggers CSME global reset during S3 resume");
+	C(ms7d98_should_toggle_ptt(MS7D98_TPM_DISABLED, true, false, 0, &want_ptt, &next_att) &&
+	  want_ptt == false && next_att == 1,
+	  "Intel PTT: triggers 1-shot CSME disable (code 1) when TPM is disabled while PTT is active");
+
+	/* 15. Native BIOS ENE SMBus DDR5 / DDR4 DRAM RGB Verification & Protocol (G.Skill Trident Z / Z5) */
+	static const uint8_t good_sig[16] = {
+		0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07,
+		0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f
+	};
+	uint8_t bad_sig[16];
+	memcpy(bad_sig, good_sig, 16);
+	bad_sig[15] = 0xff;
+	static const char non_micron[16] = { 0x08, (char)0xdf, (char)0xfa, (char)0x80, 0 };
+	static const char is_micron[16] = "Micron-Crucial";
+	uint16_t eff_reg = 0;
+	uint8_t leds = 0;
+
+	C(!ms7d98_ene_classify_dram(bad_sig, non_micron, "AUDA0-E6K5-0101", 8, 8, &eff_reg, &leds) &&
+	  !ms7d98_ene_classify_dram(good_sig, is_micron, "AUDA0-E6K5-0101", 8, 8, &eff_reg, &leds) &&
+	  !ms7d98_ene_classify_dram(good_sig, non_micron, "AUMA0-E6K5-0106", 8, 8, &eff_reg, &leds) &&
+	  !ms7d98_ene_classify_dram(good_sig, non_micron, "AUDA0-E6K5-0101", 0, 0, &eff_reg, &leds),
+	  "ENE DRAM RGB classifier rejects bad 0xA0..0xAF signature, Micron RAM, AUMA mobo/GPU, and 0-LED tables");
+
+	C(ms7d98_ene_classify_dram(good_sig, non_micron, "DIMM_LED-0102", 5, 5, &eff_reg, &leds) &&
+	  eff_reg == 0x8010 && leds == 5 &&
+	  ms7d98_ene_classify_dram(good_sig, non_micron, "AUDA0-E6K5-0101", 8, 8, &eff_reg, &leds) &&
+	  eff_reg == 0x8160 && leds == 8 &&
+	  ms7d98_ene_classify_dram(good_sig, non_micron, "AUDA0-E6K5-0205", 0, 10, &eff_reg, &leds) &&
+	  eff_reg == 0x8160 && leds == 10 &&
+	  ms7d98_ene_bswap16(0x8160) == 0x6081,
+	  "ENE DRAM RGB classifier maps Trident Z V1 (0x8010, 5L) & live MS-7D98 / Trident Z5 DDR5 V2 (0x8160, 8-10L)");
+
+	struct ms7d98_mystic_cfg sync_mystic = {
+		.enable = true,
+		.ctrl_mode = MS7D98_RGB_CTRL_SYNC_ALL,
+		.sync = {
+			.mode = MS7D98_RGB_STATIC,
+			.color_preset = MS7D98_RGB_COLOR_OCEAN_BLUE, /* R=0, G=80, B=255 */
+			.speed = 1,
+			.brightness = 6, /* 60% -> R=0, G=48, B=153 */
+		},
+	};
+	struct ms7d98_dram_rgb_cfg dcfg = {
+		.ctrl_mode = MS7D98_DRAM_RGB_SYNC_MYSTIC,
+	};
+	struct ms7d98_ene_dram_plan dplan;
+	C(ms7d98_build_ene_dram_plan(&sync_mystic, &dcfg, &dplan) &&
+	  dplan.ene_mode == MS7D98_ENE_HW_MODE_STATIC &&
+	  dplan.ene_speed == 0x02 &&
+	  dplan.write_colors &&
+	  dplan.r == 0 && dplan.b == 153 && dplan.g == 48,
+	  "DRAM RGB Sync mode maps Mystic Light Ocean Blue 60% to ENE R,B,G order (0, 153, 48)");
+
+	sync_mystic.enable = false;
+	C(ms7d98_build_ene_dram_plan(&sync_mystic, &dcfg, &dplan) &&
+	  dplan.ene_mode == MS7D98_ENE_HW_MODE_OFF &&
+	  dplan.write_colors && dplan.r == 0 && dplan.b == 0 && dplan.g == 0,
+	  "DRAM RGB Sync mode turns RAM LEDs OFF when Onboard Mystic Light master switch is OFF");
+
+	dcfg.ctrl_mode = MS7D98_DRAM_RGB_PASSTHROUGH;
+	C(!ms7d98_build_ene_dram_plan(&sync_mystic, &dcfg, &dplan),
+	  "DRAM RGB Passthrough (G.Skill / OpenRGB) mode leaves ENE SMBus registers untouched");
+
+	dcfg.ctrl_mode = MS7D98_DRAM_RGB_INDEPENDENT;
+	dcfg.zone = (struct ms7d98_mystic_zone_cfg){
+		.mode = MS7D98_DRAM_RGB_CHASE_FADE,
+		.color_preset = MS7D98_RGB_COLOR_CUSTOM,
+		.r = 200, .g = 100, .b = 50,
+		.speed = 2,
+		.brightness = 8, /* 80% -> R=160, G=80, B=40 */
+	};
+	C(ms7d98_build_ene_dram_plan(&sync_mystic, &dcfg, &dplan) &&
+	  dplan.ene_mode == MS7D98_ENE_HW_MODE_CHASE_FADE &&
+	  dplan.ene_speed == 0x00 &&
+	  dplan.write_colors &&
+	  dplan.r == 160 && dplan.b == 40 && dplan.g == 80,
+	  "DRAM RGB Independent mode programs Custom RGB Chase Fade Fast in exact ENE R,B,G byte order");
+
 	return fails;
 }
 EOF

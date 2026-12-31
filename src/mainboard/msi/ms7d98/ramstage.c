@@ -7,14 +7,20 @@
 #include <console/console.h>
 #include <delay.h>
 #include <device/device.h>
+#include <device/mmio.h>
 #include <device/pci.h>
 #include <device/pci_ops.h>
 #include <device/pnp.h>
+#include <device/smbus_host.h>
+#include <drivers/crb/tpm.h>
 #include <gpio.h>
+#include <intelblocks/cse.h>
 #include <intelblocks/pmclib.h>
 #include <intelblocks/tco.h>
 #include <option.h>
 #include <pc80/i8254.h>
+#include <pc80/mc146818rtc.h>
+#include <security/tpm/tspi.h>
 #include <smbios.h>
 #include <soc/pci_devs.h>
 #include <soc/pm.h>
@@ -22,16 +28,87 @@
 #include <soc/smbus.h>
 #include <soc/soc_chip.h>
 #include <soc/vr_config.h>
+#include <stdio.h>
 #include <string.h>
 #include <superio/nuvoton/nct6687d/chip.h>
 #include <superio/nuvoton/nct6687d/nct6687d.h>
 #include "gpio.h"
+#include "hwmon_explorer.h"
 #include "mem_recovery.h"
 #include "oem_features.h"
 #include "peg_speed.h"
 
 #define SIO_PORT 0x4e
 #define MS7D98_NUM_FAN_HEADERS 7
+
+/* Upper CMOS 4-byte guard (0xec..0xef) for 1-shot Intel PTT CSME transitions */
+#define PTT_CMOS_BASE  0xec
+#define PTT_CMOS_MAGIC 0x97
+
+struct ptt_cmos_state {
+	uint8_t magic;
+	uint8_t attempted;
+	uint8_t reserved;
+	uint8_t checksum;
+} __packed;
+
+static uint8_t ptt_cmos_checksum(const struct ptt_cmos_state *st)
+{
+	return (uint8_t)(0x6dU ^ st->magic ^ (uint8_t)(st->attempted * 13U) ^ st->reserved);
+}
+
+static uint8_t ptt_cmos_load_attempted(void)
+{
+	struct ptt_cmos_state st;
+	uint8_t *p = (uint8_t *)&st;
+
+	for (size_t i = 0; i < sizeof(st); i++)
+		p[i] = cmos_read(PTT_CMOS_BASE + i);
+
+	if (st.magic == PTT_CMOS_MAGIC && st.checksum == ptt_cmos_checksum(&st))
+		return st.attempted;
+	return 0U;
+}
+
+static void ptt_cmos_store_attempted(uint8_t attempted)
+{
+	struct ptt_cmos_state st = {
+		.magic = PTT_CMOS_MAGIC,
+		.attempted = attempted,
+		.reserved = 0,
+	};
+	st.checksum = ptt_cmos_checksum(&st);
+	const uint8_t *p = (const uint8_t *)&st;
+
+	for (size_t i = 0; i < sizeof(st); i++) {
+		if (cmos_read(PTT_CMOS_BASE + i) != p[i])
+			cmos_write(p[i], PTT_CMOS_BASE + i);
+	}
+}
+
+unsigned int pci_max_resizable_bar_bits(const struct device *dev)
+{
+#if CONFIG(PCIEXP_SUPPORT_RESIZABLE_BARS)
+	const unsigned int mode = get_uint_option("rebar_mode", MS7D98_REBAR_AUTO_32G);
+	return ms7d98_resolve_rebar_bits(mode, CONFIG_PCIEXP_DEFAULT_MAX_RESIZABLE_BAR_BITS);
+#else
+	return 0;
+#endif
+}
+
+bool platform_tpm_enabled(void)
+{
+	const unsigned int tpm_mode = get_uint_option("tpm_mode", MS7D98_TPM_INTEL_PTT);
+
+	if (tpm_mode == MS7D98_TPM_DISABLED)
+		return false;
+
+	if (tpm_mode == MS7D98_TPM_INTEL_PTT)
+		return crb_tpm_is_active();
+
+	/* MS7D98_TPM_DTPM_JTPM1: check TIS DID_VID at 0xfed40f00 before probing */
+	return read32p(CONFIG_TPM_TIS_BASE_ADDRESS + 0x0f00U) != 0xffffffffU;
+}
 
 static struct superio_nuvoton_nct6687d_config custom_hwm_conf;
 
@@ -237,9 +314,299 @@ static void late_ramstage_led(void *unused)
 {
 	gpio_output(GPP_H23, 1);
 	gpio_output(GPP_H20, ez_leds_enabled() ? 0 : 1);
+
+	/*
+	 * Synchronize Intel PTT (CSME fTPM 2.0) state before init_tpm_dev runs at
+	 * BS_DEV_INIT BS_ON_EXIT. When CRB hardware already matches tpm_mode, no
+	 * HECI command is sent (0 ms boot impact). On a requested state change,
+	 * mark a planned reset for the RAM/PEG watchdogs before cse_control_ptt()
+	 * issues its one-time global reset.
+	 */
+	if (!CONFIG(MS7D98_BRINGUP_DISABLE_HECI1) && !CONFIG(MS7D98_BRINGUP_NO_TPM2)) {
+		const unsigned int tpm_mode =
+			get_uint_option("tpm_mode", MS7D98_TPM_INTEL_PTT);
+		const bool ptt_active = crb_tpm_is_active();
+		const uint8_t prev_attempted = ptt_cmos_load_attempted();
+		bool want_ptt = false;
+		uint8_t next_attempted = 0;
+
+		const bool do_toggle = ms7d98_should_toggle_ptt(
+			tpm_mode, ptt_active, acpi_is_wakeup_s3(),
+			prev_attempted, &want_ptt, &next_attempted);
+
+		if (next_attempted != prev_attempted)
+			ptt_cmos_store_attempted(next_attempted);
+
+		if (do_toggle) {
+			printk(BIOS_INFO, "TPM: Requesting CSME Intel PTT -> %s\n",
+			       want_ptt ? "ENABLED" : "DISABLED");
+			cf9_reset_prepare();
+			cse_enable_ptt(want_ptt);
+		}
+	}
 }
 
 BOOT_STATE_INIT_ENTRY(BS_DEV_INIT, BS_ON_ENTRY, late_ramstage_led, NULL);
+
+/*
+ * Native PCH SMBus (00:1f.4, BAR4 0xefa0) ENE DRAM RGB discovery & boot-time init
+ * for G.Skill Trident Z / Trident Z5 DDR5 RGB and compatible ENE 6K5830 / Aura
+ * DRAM modules (0x70..0x77). Runs at BS_POST_DEVICE after pch_smbus_init() and
+ * before BS_WRITE_TABLES builds the CFR setup menu so Board Explorer & Mystic Light
+ * display live detected SMBus RGB DIMM topology.
+ */
+struct ms7d98_ene_dram_mod {
+	uint8_t addr;
+	uint8_t led_count;
+	uint16_t effect_reg;
+	char version[16];
+};
+
+static char g_dram_rgb_status[128] =
+	"DRAM RGB (SMBus): No SMBus RGB DIMMs Detected";
+
+void ms7d98_explorer_dram_rgb_cb(struct sm_object *new)
+{
+	new->sm_comment.ui_name = g_dram_rgb_status;
+}
+
+static uint16_t ms7d98_get_smbus_io_base(void)
+{
+	struct device *smbus = pcidev_path_on_root(PCH_DEVFN_SMBUS);
+	if (!smbus || pci_read_config16(smbus, PCI_VENDOR_ID) == 0xffff)
+		return 0;
+
+	const uint16_t cmd = pci_read_config16(smbus, PCI_COMMAND);
+	if (!(cmd & PCI_COMMAND_IO))
+		return 0;
+
+	const uint32_t bar4 = pci_read_config32(smbus, PCI_BASE_ADDRESS_4);
+	return (uint16_t)(bar4 & 0xffe0U);
+}
+
+static int ms7d98_ene_reg_read(uint16_t smbus_base, uint8_t addr, uint16_t reg)
+{
+	if (do_smbus_write_word(smbus_base, addr, 0x00, ms7d98_ene_bswap16(reg)) < 0)
+		return -1;
+	return do_smbus_read_byte(smbus_base, addr, 0x81);
+}
+
+static int ms7d98_ene_reg_write(uint16_t smbus_base, uint8_t addr, uint16_t reg, uint8_t val)
+{
+	if (do_smbus_write_word(smbus_base, addr, 0x00, ms7d98_ene_bswap16(reg)) < 0)
+		return -1;
+	return do_smbus_write_byte(smbus_base, addr, 0x01, val);
+}
+
+static bool ms7d98_ene_read_sig_a0(uint16_t smbus_base, uint8_t addr, uint8_t sig16[16])
+{
+	for (uint8_t i = 0; i < 16U; i++) {
+		const int v = do_smbus_read_byte(smbus_base, addr, (uint8_t)(0xa0U + i));
+		if (v < 0)
+			return false;
+		sig16[i] = (uint8_t)v;
+		if (sig16[i] != i)
+			return false;
+	}
+	return true;
+}
+
+static void ms7d98_ene_remap_unmapped_0x77(uint16_t smbus_base)
+{
+	uint8_t sig[16];
+	uint8_t target = MS7D98_ENE_DRAM_ADDR_MIN;
+
+	for (uint8_t slot = 0; slot < MS7D98_ENE_DRAM_MAX_SLOTS; slot++) {
+		if (!ms7d98_ene_read_sig_a0(smbus_base, MS7D98_ENE_DRAM_UNMAPPED_ADDR, sig))
+			break;
+
+		while (target < MS7D98_ENE_DRAM_UNMAPPED_ADDR &&
+		       do_smbus_read_byte(smbus_base, target, 0xa0U) >= 0)
+			target++;
+
+		if (target >= MS7D98_ENE_DRAM_UNMAPPED_ADDR)
+			break;
+
+		printk(BIOS_INFO, "DRAM RGB: Remapping ENE slot %u from 0x77 -> 0x%02x\n",
+		       slot, target);
+		ms7d98_ene_reg_write(smbus_base, MS7D98_ENE_DRAM_UNMAPPED_ADDR,
+				     MS7D98_ENE_REG_SLOT_INDEX, slot);
+		ms7d98_ene_reg_write(smbus_base, MS7D98_ENE_DRAM_UNMAPPED_ADDR,
+				     MS7D98_ENE_REG_I2C_ADDRESS, (uint8_t)(target << 1));
+		target++;
+	}
+}
+
+static void ms7d98_apply_ene_dram_mod(uint16_t smbus_base,
+				      const struct ms7d98_ene_dram_mod *mod,
+				      const struct ms7d98_ene_dram_plan *plan)
+{
+	const int cur_direct = ms7d98_ene_reg_read(smbus_base, mod->addr, MS7D98_ENE_REG_DIRECT);
+	const int cur_mode = ms7d98_ene_reg_read(smbus_base, mod->addr, MS7D98_ENE_REG_MODE);
+	const int cur_speed = ms7d98_ene_reg_read(smbus_base, mod->addr, MS7D98_ENE_REG_SPEED);
+	const int cur_dir = ms7d98_ene_reg_read(smbus_base, mod->addr, MS7D98_ENE_REG_DIRECTION);
+
+	bool same = (cur_direct == 0 &&
+		     cur_mode == (int)plan->ene_mode &&
+		     cur_speed == (int)plan->ene_speed &&
+		     cur_dir == (int)plan->ene_direction);
+
+	if (same && plan->write_colors) {
+		const int r0 = ms7d98_ene_reg_read(smbus_base, mod->addr, mod->effect_reg + 0U);
+		const int b0 = ms7d98_ene_reg_read(smbus_base, mod->addr, mod->effect_reg + 1U);
+		const int g0 = ms7d98_ene_reg_read(smbus_base, mod->addr, mod->effect_reg + 2U);
+		const uint16_t last = (uint16_t)(mod->effect_reg + 3U * (mod->led_count - 1U));
+		const int rl = ms7d98_ene_reg_read(smbus_base, mod->addr, last + 0U);
+		const int bl = ms7d98_ene_reg_read(smbus_base, mod->addr, last + 1U);
+		const int gl = ms7d98_ene_reg_read(smbus_base, mod->addr, last + 2U);
+		same = (r0 == (int)plan->r && b0 == (int)plan->b && g0 == (int)plan->g &&
+			rl == (int)plan->r && bl == (int)plan->b && gl == (int)plan->g);
+	}
+
+	if (same)
+		return;
+
+	if (plan->write_colors) {
+		for (uint8_t led = 0; led < mod->led_count; led++) {
+			const uint16_t base_reg = (uint16_t)(mod->effect_reg + 3U * led);
+			ms7d98_ene_reg_write(smbus_base, mod->addr, base_reg + 0U, plan->r);
+			ms7d98_ene_reg_write(smbus_base, mod->addr, base_reg + 1U, plan->b);
+			ms7d98_ene_reg_write(smbus_base, mod->addr, base_reg + 2U, plan->g);
+		}
+	}
+
+	ms7d98_ene_reg_write(smbus_base, mod->addr, MS7D98_ENE_REG_MODE, plan->ene_mode);
+	ms7d98_ene_reg_write(smbus_base, mod->addr, MS7D98_ENE_REG_SPEED, plan->ene_speed);
+	ms7d98_ene_reg_write(smbus_base, mod->addr, MS7D98_ENE_REG_DIRECTION, plan->ene_direction);
+	ms7d98_ene_reg_write(smbus_base, mod->addr, MS7D98_ENE_REG_DIRECT, 0x00U);
+	ms7d98_ene_reg_write(smbus_base, mod->addr, MS7D98_ENE_REG_APPLY, MS7D98_ENE_APPLY_VAL);
+}
+
+static void ms7d98_init_dram_rgb(void *unused)
+{
+	const uint16_t smbus_base = ms7d98_get_smbus_io_base();
+	if (!smbus_base)
+		return;
+
+	ms7d98_ene_remap_unmapped_0x77(smbus_base);
+
+	struct ms7d98_ene_dram_mod mods[8];
+	size_t mod_cnt = 0;
+
+	for (uint8_t addr = MS7D98_ENE_DRAM_ADDR_MIN;
+	     addr <= MS7D98_ENE_DRAM_ADDR_MAX && mod_cnt < ARRAY_SIZE(mods); addr++) {
+		uint8_t sig[16];
+		char micron[16];
+		char dev_name[16];
+
+		if (!ms7d98_ene_read_sig_a0(smbus_base, addr, sig))
+			continue;
+
+		bool read_ok = true;
+		for (uint8_t i = 0; i < 16U; i++) {
+			const int m = ms7d98_ene_reg_read(
+				smbus_base, addr, (uint16_t)(MS7D98_ENE_REG_MICRON_CHECK + i));
+			const int n = ms7d98_ene_reg_read(
+				smbus_base, addr, (uint16_t)(MS7D98_ENE_REG_DEVICE_NAME + i));
+			if (m < 0 || n < 0) {
+				read_ok = false;
+				break;
+			}
+			micron[i] = (char)m;
+			dev_name[i] = (char)n;
+		}
+		if (!read_ok)
+			continue;
+		dev_name[15] = '\0';
+
+		const int c2 = ms7d98_ene_reg_read(
+			smbus_base, addr, MS7D98_ENE_REG_CONFIG_TABLE + MS7D98_ENE_CFG_LED_COUNT_OFF);
+		const int c3 = ms7d98_ene_reg_read(
+			smbus_base, addr, MS7D98_ENE_REG_CONFIG_TABLE + MS7D98_ENE_CFG_LED_COUNT_ALT_OFF);
+		if (c2 < 0 || c3 < 0)
+			continue;
+
+		uint16_t effect_reg = 0;
+		uint8_t led_count = 0;
+		if (!ms7d98_ene_classify_dram(sig, micron, dev_name,
+					      (uint8_t)c2, (uint8_t)c3,
+					      &effect_reg, &led_count))
+			continue;
+
+		mods[mod_cnt].addr = addr;
+		mods[mod_cnt].led_count = led_count;
+		mods[mod_cnt].effect_reg = effect_reg;
+		memcpy(mods[mod_cnt].version, dev_name, sizeof(mods[mod_cnt].version));
+		printk(BIOS_INFO, "DRAM RGB: Detected ENE %s @ SMBus 0x%02x (%s, %u LEDs)\n",
+		       mods[mod_cnt].version, addr, ms7d98_dram_rgb_slot_name(addr), led_count);
+		mod_cnt++;
+	}
+
+	if (mod_cnt == 0)
+		return;
+
+	char list_buf[72];
+	size_t pos = 0;
+	for (size_t i = 0; i < mod_cnt && pos + 16 < sizeof(list_buf); i++) {
+		pos += snprintf(list_buf + pos, sizeof(list_buf) - pos,
+				"%s%s@0x%02x(%uL)",
+				(i > 0) ? ", " : "",
+				ms7d98_dram_rgb_slot_name(mods[i].addr),
+				mods[i].addr,
+				mods[i].led_count);
+	}
+	snprintf(g_dram_rgb_status, sizeof(g_dram_rgb_status),
+		 "DRAM RGB (SMBus): %zu Module%s [%s] (%s)",
+		 mod_cnt, (mod_cnt == 1) ? "" : "s", list_buf, mods[0].version);
+
+	struct ms7d98_mystic_cfg mystic_cfg = {
+		.enable = get_uint_option("mystic_light_usb", 1) != 0,
+		.ctrl_mode = (uint8_t)get_uint_option("mystic_ctrl_mode", MS7D98_RGB_CTRL_SYNC_ALL),
+		.sync = {
+			.mode = (uint8_t)get_uint_option("mystic_light_mode", MS7D98_RGB_RAINBOW_WAVE),
+			.speed = (uint8_t)get_uint_option("mystic_light_speed", 0),
+			.brightness = (uint8_t)get_uint_option("mystic_light_brightness", 10),
+			.color_preset = (uint8_t)get_uint_option("mystic_light_color", MS7D98_RGB_COLOR_MSI_RED),
+			.r = (uint8_t)get_uint_option("mystic_custom_r", 255),
+			.g = (uint8_t)get_uint_option("mystic_custom_g", 0),
+			.b = (uint8_t)get_uint_option("mystic_custom_b", 128),
+		},
+		.jargb1 = {
+			.mode = (uint8_t)get_uint_option("mystic_jargb1_mode", MS7D98_RGB_RAINBOW_WAVE),
+			.speed = (uint8_t)get_uint_option("mystic_jargb1_speed", 0),
+			.brightness = (uint8_t)get_uint_option("mystic_jargb1_brightness", 10),
+			.color_preset = (uint8_t)get_uint_option("mystic_jargb1_color", MS7D98_RGB_COLOR_CYBER_CYAN),
+			.r = (uint8_t)get_uint_option("mystic_jargb1_r", 0),
+			.g = (uint8_t)get_uint_option("mystic_jargb1_g", 255),
+			.b = (uint8_t)get_uint_option("mystic_jargb1_b", 255),
+		},
+	};
+
+	struct ms7d98_dram_rgb_cfg dram_cfg = {
+		.ctrl_mode = (uint8_t)get_uint_option("dram_rgb_ctrl", MS7D98_DRAM_RGB_SYNC_MYSTIC),
+		.zone = {
+			.mode = (uint8_t)get_uint_option("dram_rgb_mode", MS7D98_RGB_RAINBOW_WAVE),
+			.speed = (uint8_t)get_uint_option("dram_rgb_speed", 2),
+			.brightness = (uint8_t)get_uint_option("dram_rgb_brightness", 10),
+			.color_preset = (uint8_t)get_uint_option("dram_rgb_color", MS7D98_RGB_COLOR_CYBER_CYAN),
+			.r = (uint8_t)get_uint_option("dram_rgb_r", 0),
+			.g = (uint8_t)get_uint_option("dram_rgb_g", 255),
+			.b = (uint8_t)get_uint_option("dram_rgb_b", 255),
+		},
+	};
+
+	struct ms7d98_ene_dram_plan plan;
+	if (!ms7d98_build_ene_dram_plan(&mystic_cfg, &dram_cfg, &plan))
+		return;
+
+	for (size_t i = 0; i < mod_cnt; i++)
+		ms7d98_apply_ene_dram_mod(smbus_base, &mods[i], &plan);
+
+	printk(BIOS_INFO, "DRAM RGB: Configured %zu SMBus DIMM(s) (mode=%u speed=%u)\n",
+	       mod_cnt, plan.ene_mode, plan.ene_speed);
+}
+
+BOOT_STATE_INIT_ENTRY(BS_POST_DEVICE, BS_ON_ENTRY, ms7d98_init_dram_rgb, NULL);
 
 /*
  * Re-apply OEM MSI 4-register NCT6687D AC Power Loss S0 state after generic
@@ -446,6 +813,20 @@ const char *smbios_system_sku(void)
 smbios_enclosure_type smbios_mainboard_enclosure_type(void)
 {
 	return SMBIOS_ENCLOSURE_DESKTOP;
+}
+
+void smbios_fill_dimm_locator(const struct dimm_info *dimm, struct smbios_type17 *t)
+{
+	char loc[32];
+	char bank[16];
+	const u8 ch = dimm->ctrlr_num ? dimm->ctrlr_num : dimm->channel_num;
+
+	snprintf(loc, sizeof(loc), "Controller%u-DIMM%c%u",
+		 ch, 'A' + (ch & 1U), (dimm->dimm_num & 1U) + 1U);
+	t->device_locator = smbios_add_string(t->eos, loc);
+
+	snprintf(bank, sizeof(bank), "BANK %u", ch);
+	t->bank_locator = smbios_add_string(t->eos, bank);
 }
 
 static const struct port_information smbios_type8_info[] = {
@@ -671,6 +1052,26 @@ void mainboard_silicon_init_params(FSP_S_CONFIG *params)
 			params->SataPortsHotPlug[sata_ports[i]] = 1;
 	}
 
+	params->SataSalpSupport = get_uint_option("sata_alpm", 0) ? 1 : 0;
+	params->EnableTcoTimer = get_uint_option("tco_watchdog", 1) ? 1 : 0;
+
+	/* Optional per-slot PCH PCIe link speed caps (PCI_E3 = RP5 [4], M2_2 = RP25 [24]) */
+	const uint8_t pci_e3_speed =
+		ms7d98_clamp_pcie_gen_speed(get_uint_option("pci_e3_speed", 0));
+	if (pci_e3_speed > 0) {
+		params->PcieRpPcieSpeed[4] = pci_e3_speed;
+		printk(BIOS_INFO, "PCIE: Capping PCI_E3 (PCH RP5 x4 slot) at Gen%u\n",
+		       pci_e3_speed);
+	}
+
+	const uint8_t m2_2_speed =
+		ms7d98_clamp_pcie_gen_speed(get_uint_option("m2_2_speed", 0));
+	if (m2_2_speed > 0) {
+		params->PcieRpPcieSpeed[24] = m2_2_speed;
+		printk(BIOS_INFO, "PCIE: Capping M2_2 (PCH RP25 NVMe slot) at Gen%u\n",
+		       m2_2_speed);
+	}
+
 	if (get_uint_option("vmd_enable", 0)) {
 		params->VmdEnable = 1;
 		params->VmdGlobalMapping = 1;
@@ -704,6 +1105,11 @@ void mainboard_silicon_init_params(FSP_S_CONFIG *params)
 
 	/* Fine-grained CPU Silicon Power & Thermal Controls */
 	params->TurboMode = get_uint_option("turbo_mode", 1) ? 1 : 0;
+
+	if (!get_uint_option("energy_efficient_turbo", 1)) {
+		params->EnergyEfficientTurbo = 0;
+		params->RaceToHalt = 0;
+	}
 
 	if (!get_uint_option("eist_hwp", 1)) {
 		params->Eist = 0;

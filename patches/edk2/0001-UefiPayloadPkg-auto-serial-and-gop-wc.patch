@@ -1,7 +1,7 @@
-diff --git a/MdeModulePkg/Library/DeviceManagerUiLib/DeviceManager.c b/MdeModulePkg/Library/DeviceManagerUiLib/DeviceManager.c
+diff --git i/MdeModulePkg/Library/DeviceManagerUiLib/DeviceManager.c w/MdeModulePkg/Library/DeviceManagerUiLib/DeviceManager.c
 index 5d6164a114..2830f46469 100644
---- a/MdeModulePkg/Library/DeviceManagerUiLib/DeviceManager.c
-+++ b/MdeModulePkg/Library/DeviceManagerUiLib/DeviceManager.c
+--- i/MdeModulePkg/Library/DeviceManagerUiLib/DeviceManager.c
++++ w/MdeModulePkg/Library/DeviceManagerUiLib/DeviceManager.c
 @@ -23,6 +23,130 @@ DEVICE_MANAGER_CALLBACK_DATA  gDeviceManagerPrivate = {
  
  EFI_GUID  mDeviceManagerGuid = DEVICE_MANAGER_FORMSET_GUID;
@@ -193,10 +193,10 @@ index 5d6164a114..2830f46469 100644
            }
          }
  
-diff --git a/MdeModulePkg/Universal/DisplayEngineDxe/FormDisplay.c b/MdeModulePkg/Universal/DisplayEngineDxe/FormDisplay.c
+diff --git i/MdeModulePkg/Universal/DisplayEngineDxe/FormDisplay.c w/MdeModulePkg/Universal/DisplayEngineDxe/FormDisplay.c
 index 0d0774af6c..286884b333 100644
---- a/MdeModulePkg/Universal/DisplayEngineDxe/FormDisplay.c
-+++ b/MdeModulePkg/Universal/DisplayEngineDxe/FormDisplay.c
+--- i/MdeModulePkg/Universal/DisplayEngineDxe/FormDisplay.c
++++ w/MdeModulePkg/Universal/DisplayEngineDxe/FormDisplay.c
 @@ -4258,6 +4258,15 @@ SetUnicodeMem (
    }
  }
@@ -270,10 +270,10 @@ index 0d0774af6c..286884b333 100644
  
    return EFI_SUCCESS;
  }
-diff --git a/UefiPayloadPkg/BootSplashConfigDxe/BootSplashConfig.uni b/UefiPayloadPkg/BootSplashConfigDxe/BootSplashConfig.uni
+diff --git i/UefiPayloadPkg/BootSplashConfigDxe/BootSplashConfig.uni w/UefiPayloadPkg/BootSplashConfigDxe/BootSplashConfig.uni
 index 48b7b1ef8e..efba9180cd 100644
---- a/UefiPayloadPkg/BootSplashConfigDxe/BootSplashConfig.uni
-+++ b/UefiPayloadPkg/BootSplashConfigDxe/BootSplashConfig.uni
+--- i/UefiPayloadPkg/BootSplashConfigDxe/BootSplashConfig.uni
++++ w/UefiPayloadPkg/BootSplashConfigDxe/BootSplashConfig.uni
 @@ -1,5 +1,5 @@
  /** @file
 -  Boot Splash Config Unicode strings.
@@ -327,10 +327,10 @@ index 48b7b1ef8e..efba9180cd 100644
 +#string STR_SUBTITLE_DEVICE_MODEL_HELP      #language en-US "When enabled, the front-page device model is shown in the subtitle bar instead of the scrollable banner area. Reboot required."
 +
  #string STR_NULL_STRING                     #language en-US ""
-diff --git a/UefiPayloadPkg/BootSplashConfigDxe/BootSplashConfigVfr.vfr b/UefiPayloadPkg/BootSplashConfigDxe/BootSplashConfigVfr.vfr
+diff --git i/UefiPayloadPkg/BootSplashConfigDxe/BootSplashConfigVfr.vfr w/UefiPayloadPkg/BootSplashConfigDxe/BootSplashConfigVfr.vfr
 index 701bcecae6..68ca7b59ec 100644
---- a/UefiPayloadPkg/BootSplashConfigDxe/BootSplashConfigVfr.vfr
-+++ b/UefiPayloadPkg/BootSplashConfigDxe/BootSplashConfigVfr.vfr
+--- i/UefiPayloadPkg/BootSplashConfigDxe/BootSplashConfigVfr.vfr
++++ w/UefiPayloadPkg/BootSplashConfigDxe/BootSplashConfigVfr.vfr
 @@ -1,5 +1,5 @@
  /** @file
 -  Boot Splash Config VFR formset.
@@ -478,10 +478,10 @@ index 701bcecae6..68ca7b59ec 100644
        suppressif ideqval BootSplashType.Value == 0;
          text
            help = STRING_TOKEN(STR_BOOT_SPLASH_PATH_HELP),
-diff --git a/UefiPayloadPkg/CbfsPayloadAssetsDxe/CbfsPayloadAssetsDxe.c b/UefiPayloadPkg/CbfsPayloadAssetsDxe/CbfsPayloadAssetsDxe.c
+diff --git i/UefiPayloadPkg/CbfsPayloadAssetsDxe/CbfsPayloadAssetsDxe.c w/UefiPayloadPkg/CbfsPayloadAssetsDxe/CbfsPayloadAssetsDxe.c
 index 1757cf73d3..af720011f0 100644
---- a/UefiPayloadPkg/CbfsPayloadAssetsDxe/CbfsPayloadAssetsDxe.c
-+++ b/UefiPayloadPkg/CbfsPayloadAssetsDxe/CbfsPayloadAssetsDxe.c
+--- i/UefiPayloadPkg/CbfsPayloadAssetsDxe/CbfsPayloadAssetsDxe.c
++++ w/UefiPayloadPkg/CbfsPayloadAssetsDxe/CbfsPayloadAssetsDxe.c
 @@ -16,7 +16,12 @@
  #include <Library/DebugLib.h>
  #include <Library/MemoryAllocationLib.h>
@@ -602,10 +602,10 @@ index 1757cf73d3..af720011f0 100644
 +
    return EFI_SUCCESS;
  }
-diff --git a/UefiPayloadPkg/CbfsPayloadAssetsDxe/CbfsPayloadAssetsDxe.inf b/UefiPayloadPkg/CbfsPayloadAssetsDxe/CbfsPayloadAssetsDxe.inf
+diff --git i/UefiPayloadPkg/CbfsPayloadAssetsDxe/CbfsPayloadAssetsDxe.inf w/UefiPayloadPkg/CbfsPayloadAssetsDxe/CbfsPayloadAssetsDxe.inf
 index 41c40a61c3..2c706e405c 100644
---- a/UefiPayloadPkg/CbfsPayloadAssetsDxe/CbfsPayloadAssetsDxe.inf
-+++ b/UefiPayloadPkg/CbfsPayloadAssetsDxe/CbfsPayloadAssetsDxe.inf
+--- i/UefiPayloadPkg/CbfsPayloadAssetsDxe/CbfsPayloadAssetsDxe.inf
++++ w/UefiPayloadPkg/CbfsPayloadAssetsDxe/CbfsPayloadAssetsDxe.inf
 @@ -35,10 +35,16 @@
    MemoryAllocationLib
    PcdLib
@@ -623,10 +623,10 @@ index 41c40a61c3..2c706e405c 100644
  
  [Pcd]
    gEfiMdeModulePkgTokenSpaceGuid.PcdLogoFileGuid          ## SOMETIMES_CONSUMES
-diff --git a/UefiPayloadPkg/CfrSetupMenuDxe/CfrSetupMenuDxe.inf b/UefiPayloadPkg/CfrSetupMenuDxe/CfrSetupMenuDxe.inf
+diff --git i/UefiPayloadPkg/CfrSetupMenuDxe/CfrSetupMenuDxe.inf w/UefiPayloadPkg/CfrSetupMenuDxe/CfrSetupMenuDxe.inf
 index ceaa96bee3..d82c98ac99 100644
---- a/UefiPayloadPkg/CfrSetupMenuDxe/CfrSetupMenuDxe.inf
-+++ b/UefiPayloadPkg/CfrSetupMenuDxe/CfrSetupMenuDxe.inf
+--- i/UefiPayloadPkg/CfrSetupMenuDxe/CfrSetupMenuDxe.inf
++++ w/UefiPayloadPkg/CfrSetupMenuDxe/CfrSetupMenuDxe.inf
 @@ -36,6 +36,7 @@
    HiiLib
    HobLib
@@ -635,10 +635,10 @@ index ceaa96bee3..d82c98ac99 100644
    VariablePolicyHelperLib
    UefiHiiServicesLib
    UefiLib
-diff --git a/UefiPayloadPkg/CfrSetupMenuDxe/SetupMenuCfr.c b/UefiPayloadPkg/CfrSetupMenuDxe/SetupMenuCfr.c
+diff --git i/UefiPayloadPkg/CfrSetupMenuDxe/SetupMenuCfr.c w/UefiPayloadPkg/CfrSetupMenuDxe/SetupMenuCfr.c
 index 6dc441f5c8..4472186eca 100644
---- a/UefiPayloadPkg/CfrSetupMenuDxe/SetupMenuCfr.c
-+++ b/UefiPayloadPkg/CfrSetupMenuDxe/SetupMenuCfr.c
+--- i/UefiPayloadPkg/CfrSetupMenuDxe/SetupMenuCfr.c
++++ w/UefiPayloadPkg/CfrSetupMenuDxe/SetupMenuCfr.c
 @@ -15,6 +15,7 @@
  #include <Library/HiiLib.h>
  #include <Library/HobLib.h>
@@ -1179,10 +1179,10 @@ index 6dc441f5c8..4472186eca 100644
 +  HiiFreeOpCodeHandle (RootStartHandle);
 +  HiiFreeOpCodeHandle (RootEndHandle);
  }
-diff --git a/UefiPayloadPkg/CfrSetupMenuDxe/SetupMenuHii.c b/UefiPayloadPkg/CfrSetupMenuDxe/SetupMenuHii.c
+diff --git i/UefiPayloadPkg/CfrSetupMenuDxe/SetupMenuHii.c w/UefiPayloadPkg/CfrSetupMenuDxe/SetupMenuHii.c
 index e725894a40..8841f350bf 100644
---- a/UefiPayloadPkg/CfrSetupMenuDxe/SetupMenuHii.c
-+++ b/UefiPayloadPkg/CfrSetupMenuDxe/SetupMenuHii.c
+--- i/UefiPayloadPkg/CfrSetupMenuDxe/SetupMenuHii.c
++++ w/UefiPayloadPkg/CfrSetupMenuDxe/SetupMenuHii.c
 @@ -13,6 +13,7 @@
  #include <Library/DevicePathLib.h>
  #include <Library/HiiLib.h>
@@ -1260,10 +1260,10 @@ index e725894a40..8841f350bf 100644
 +
 +  return EFI_UNSUPPORTED;
  }
-diff --git a/UefiPayloadPkg/CfrSetupMenuDxe/SetupMenuNVDataStruc.h b/UefiPayloadPkg/CfrSetupMenuDxe/SetupMenuNVDataStruc.h
+diff --git i/UefiPayloadPkg/CfrSetupMenuDxe/SetupMenuNVDataStruc.h w/UefiPayloadPkg/CfrSetupMenuDxe/SetupMenuNVDataStruc.h
 index 1e3b2a80e1..e8a84858e7 100644
---- a/UefiPayloadPkg/CfrSetupMenuDxe/SetupMenuNVDataStruc.h
-+++ b/UefiPayloadPkg/CfrSetupMenuDxe/SetupMenuNVDataStruc.h
+--- i/UefiPayloadPkg/CfrSetupMenuDxe/SetupMenuNVDataStruc.h
++++ w/UefiPayloadPkg/CfrSetupMenuDxe/SetupMenuNVDataStruc.h
 @@ -14,9 +14,16 @@
      0x93E6FCD9, 0x8E17, 0x43DF, { 0xB7, 0xF0, 0x91, 0x3E, 0x58, 0xB1, 0xA7, 0x89 } \
    }
@@ -1285,10 +1285,10 @@ index 1e3b2a80e1..e8a84858e7 100644
 +#define CFR_COMPONENT_START       0x1000
  
  #endif
-diff --git a/UefiPayloadPkg/CfrSetupMenuDxe/SetupMenuStrings.uni b/UefiPayloadPkg/CfrSetupMenuDxe/SetupMenuStrings.uni
+diff --git i/UefiPayloadPkg/CfrSetupMenuDxe/SetupMenuStrings.uni w/UefiPayloadPkg/CfrSetupMenuDxe/SetupMenuStrings.uni
 index 708e224e5f..73171e9d79 100644
---- a/UefiPayloadPkg/CfrSetupMenuDxe/SetupMenuStrings.uni
-+++ b/UefiPayloadPkg/CfrSetupMenuDxe/SetupMenuStrings.uni
+--- i/UefiPayloadPkg/CfrSetupMenuDxe/SetupMenuStrings.uni
++++ w/UefiPayloadPkg/CfrSetupMenuDxe/SetupMenuStrings.uni
 @@ -5,16 +5,35 @@
  #langdef   en-US "English"
  #langdef   fr-FR "Français"
@@ -1337,10 +1337,10 @@ index 708e224e5f..73171e9d79 100644
 +#string STR_CFR_SUBFORM_13_TITLE #language en-US  ""
 +#string STR_CFR_SUBFORM_14_TITLE #language en-US  ""
 +#string STR_CFR_SUBFORM_15_TITLE #language en-US  ""
-diff --git a/UefiPayloadPkg/CfrSetupMenuDxe/SetupMenuVfr.Vfr b/UefiPayloadPkg/CfrSetupMenuDxe/SetupMenuVfr.Vfr
+diff --git i/UefiPayloadPkg/CfrSetupMenuDxe/SetupMenuVfr.Vfr w/UefiPayloadPkg/CfrSetupMenuDxe/SetupMenuVfr.Vfr
 index 725c7682be..f8856c7f98 100644
---- a/UefiPayloadPkg/CfrSetupMenuDxe/SetupMenuVfr.Vfr
-+++ b/UefiPayloadPkg/CfrSetupMenuDxe/SetupMenuVfr.Vfr
+--- i/UefiPayloadPkg/CfrSetupMenuDxe/SetupMenuVfr.Vfr
++++ w/UefiPayloadPkg/CfrSetupMenuDxe/SetupMenuVfr.Vfr
 @@ -1,5 +1,5 @@
  /** @file
 -  Setup Menu formset.
@@ -1442,11 +1442,11 @@ index 725c7682be..f8856c7f98 100644
    endform;
  
  endformset;
-diff --git a/UefiPayloadPkg/Include/Library/MysticLightLib.h b/UefiPayloadPkg/Include/Library/MysticLightLib.h
+diff --git i/UefiPayloadPkg/Include/Library/MysticLightLib.h w/UefiPayloadPkg/Include/Library/MysticLightLib.h
 new file mode 100644
 index 0000000000..f49eba6a64
 --- /dev/null
-+++ b/UefiPayloadPkg/Include/Library/MysticLightLib.h
++++ w/UefiPayloadPkg/Include/Library/MysticLightLib.h
 @@ -0,0 +1,117 @@
 +/** @file
 +  MSI Mystic Light USB HID RGB Controller (1462:7d98) library for POST init
@@ -1565,12 +1565,12 @@ index 0000000000..f49eba6a64
 +MysticLightCommitSavedNvram (
 +  IN BOOLEAN  ForceRecheck
 +  );
-diff --git a/UefiPayloadPkg/Library/MysticLightLib/MysticLightLib.c b/UefiPayloadPkg/Library/MysticLightLib/MysticLightLib.c
+diff --git i/UefiPayloadPkg/Library/MysticLightLib/MysticLightLib.c w/UefiPayloadPkg/Library/MysticLightLib/MysticLightLib.c
 new file mode 100644
-index 0000000000..ce556942e6
+index 0000000000..e23d2af0c2
 --- /dev/null
-+++ b/UefiPayloadPkg/Library/MysticLightLib/MysticLightLib.c
-@@ -0,0 +1,944 @@
++++ w/UefiPayloadPkg/Library/MysticLightLib/MysticLightLib.c
+@@ -0,0 +1,1534 @@
 +/** @file
 +  MSI Mystic Light USB HID RGB Controller (1462:7d98) library for POST init
 +  and zero-flash-wear live LED preview inside BIOS Setup.
@@ -1592,8 +1592,10 @@ index 0000000000..ce556942e6
 +#include <Library/BaseLib.h>
 +#include <Library/BaseMemoryLib.h>
 +#include <Library/DebugLib.h>
++#include <Library/IoLib.h>
 +#include <Library/MemoryAllocationLib.h>
 +#include <Library/MysticLightLib.h>
++#include <Library/PciLib.h>
 +#include <Library/UefiBootServicesTableLib.h>
 +#include <Library/UefiRuntimeServicesTableLib.h>
 +#include <Protocol/UsbIo.h>
@@ -1624,6 +1626,56 @@ index 0000000000..ce556942e6
 +#define MYSTIC_MODE_DOUBLE_FLASHING  6
 +#define MYSTIC_MODE_OFF              7
 +#define MYSTIC_MODE_MAX              7
++
++#define DRAM_RGB_SYNC_MYSTIC         0
++#define DRAM_RGB_INDEPENDENT         1
++#define DRAM_RGB_PASSTHROUGH         2
++#define DRAM_RGB_CTRL_MAX            2
++
++#define DRAM_MODE_CHASE_FADE         8
++#define DRAM_MODE_RAINBOW_CHASE      9
++#define DRAM_MODE_MAX                9
++
++#define ENE_DRAM_ADDR_MIN            0x70
++#define ENE_DRAM_ADDR_MAX            0x77
++#define ENE_DRAM_UNMAPPED_ADDR       0x77
++#define ENE_REG_DEVICE_NAME          0x1000
++#define ENE_REG_MICRON_CHECK         0x1030
++#define ENE_REG_CONFIG_TABLE         0x1C00
++#define ENE_REG_COLORS_EFFECT_V1     0x8010
++#define ENE_REG_DIRECT               0x8020
++#define ENE_REG_MODE                 0x8021
++#define ENE_REG_SPEED                0x8022
++#define ENE_REG_DIRECTION            0x8023
++#define ENE_REG_APPLY                0x80A0
++#define ENE_REG_SLOT_INDEX           0x80F8
++#define ENE_REG_I2C_ADDRESS          0x80F9
++#define ENE_REG_COLORS_EFFECT_V2     0x8160
++#define ENE_APPLY_VAL                0x01
++
++#define ENE_HW_MODE_OFF              0
++#define ENE_HW_MODE_STATIC           1
++#define ENE_HW_MODE_BREATHING        2
++#define ENE_HW_MODE_FLASHING         3
++#define ENE_HW_MODE_SPECTRUM_CYCLE   4
++#define ENE_HW_MODE_RAINBOW          5
++#define ENE_HW_MODE_CHASE_FADE       7
++#define ENE_HW_MODE_RAINBOW_CHASE    8
++
++#define SMBHSTSTAT                   0x00
++#define SMBHSTCTL                    0x02
++#define SMBHSTCMD                    0x03
++#define SMBXMITADD                   0x04
++#define SMBHSTDAT0                   0x05
++#define SMBHSTDAT1                   0x06
++#define I801_BYTE_DATA               (2U << 2)
++#define I801_WORD_DATA               (3U << 2)
++#define SMBHSTCNT_START              (1U << 6)
++#define SMBHSTSTS_BYTE_DONE          (1U << 7)
++#define SMBHSTSTS_INUSE_STS          (1U << 6)
++#define SMBHSTSTS_SMBALERT_STS       (1U << 5)
++#define SMBHSTSTS_INTR               (1U << 1)
++#define SMBHSTSTS_HOST_BUSY          (1U << 0)
 +
 +#define MYSTIC_COLOR_CUSTOM  8
 +
@@ -1660,6 +1712,14 @@ index 0000000000..ce556942e6
 +  MysticFieldJargb2B,
 +  MysticFieldJargb1Leds,
 +  MysticFieldJargb2Leds,
++  MysticFieldDramCtrlMode,
++  MysticFieldDramMode,
++  MysticFieldDramSpeed,
++  MysticFieldDramBright,
++  MysticFieldDramColor,
++  MysticFieldDramR,
++  MysticFieldDramG,
++  MysticFieldDramB,
 +  MysticFieldCount
 +} MYSTIC_FIELD_ID;
 +
@@ -1689,7 +1749,25 @@ index 0000000000..ce556942e6
 +  MYSTIC_ZONE_CFG  Jargb2;
 +  UINT8            Jargb1Leds;
 +  UINT8            Jargb2Leds;
++  UINT8            DramCtrlMode;
++  MYSTIC_ZONE_CFG  Dram;
 +} MYSTIC_LIGHT_CFG;
++
++typedef struct {
++  UINT8   Addr;
++  UINT8   LedCount;
++  UINT16  EffectReg;
++} ENE_DRAM_MOD;
++
++typedef struct {
++  UINT8    EneMode;
++  UINT8    EneSpeed;
++  UINT8    EneDirection;
++  BOOLEAN  WriteColors;
++  UINT8    Red;
++  UINT8    Blue;
++  UINT8    Green;
++} ENE_DRAM_PLAN;
 +
 +typedef struct {
 +  EFI_QUESTION_ID  QuestionId;
@@ -1730,6 +1808,14 @@ index 0000000000..ce556942e6
 +  { "mystic_jargb2_b",         L"mystic_jargb2_b",         MysticFieldJargb2B,      255 },
 +  { "mystic_jargb1_leds",      L"mystic_jargb1_leds",      MysticFieldJargb1Leds,   100 },
 +  { "mystic_jargb2_leds",      L"mystic_jargb2_leds",      MysticFieldJargb2Leds,   100 },
++  { "dram_rgb_ctrl",           L"dram_rgb_ctrl",           MysticFieldDramCtrlMode, 0   },
++  { "dram_rgb_mode",           L"dram_rgb_mode",           MysticFieldDramMode,     1   },
++  { "dram_rgb_speed",          L"dram_rgb_speed",          MysticFieldDramSpeed,    2   },
++  { "dram_rgb_brightness",     L"dram_rgb_brightness",     MysticFieldDramBright,   10  },
++  { "dram_rgb_color",          L"dram_rgb_color",          MysticFieldDramColor,    2   },
++  { "dram_rgb_r",              L"dram_rgb_r",              MysticFieldDramR,        0   },
++  { "dram_rgb_g",              L"dram_rgb_g",              MysticFieldDramG,        255 },
++  { "dram_rgb_b",              L"dram_rgb_b",              MysticFieldDramB,        255 },
 +};
 +
 +STATIC CONST UINT8  mFactoryReport52[MYSTIC_LIGHT_REPORT52_LEN] = {
@@ -1779,6 +1865,9 @@ index 0000000000..ce556942e6
 +STATIC EFI_EVENT                mMysticReadyToBootEvent = NULL;
 +STATIC BOOLEAN                  mCommittedValid         = FALSE;
 +STATIC MYSTIC_LIGHT_CFG         mLastCommittedCfg;
++STATIC BOOLEAN                  mDramProbed             = FALSE;
++STATIC ENE_DRAM_MOD             mDramModules[8];
++STATIC UINTN                    mDramModuleCount        = 0;
 +
 +STATIC
 +UINT32
@@ -1848,6 +1937,14 @@ index 0000000000..ce556942e6
 +    case MysticFieldJargb2B:      Cfg->Jargb2.Blue       = (UINT8)Val; break;
 +    case MysticFieldJargb1Leds:   Cfg->Jargb1Leds        = (UINT8)Val; break;
 +    case MysticFieldJargb2Leds:   Cfg->Jargb2Leds        = (UINT8)Val; break;
++    case MysticFieldDramCtrlMode: Cfg->DramCtrlMode      = (UINT8)Val; break;
++    case MysticFieldDramMode:     Cfg->Dram.Mode         = (UINT8)Val; break;
++    case MysticFieldDramSpeed:    Cfg->Dram.Speed        = (UINT8)Val; break;
++    case MysticFieldDramBright:   Cfg->Dram.Brightness   = (UINT8)Val; break;
++    case MysticFieldDramColor:    Cfg->Dram.ColorPreset  = (UINT8)Val; break;
++    case MysticFieldDramR:        Cfg->Dram.Red          = (UINT8)Val; break;
++    case MysticFieldDramG:        Cfg->Dram.Green        = (UINT8)Val; break;
++    case MysticFieldDramB:        Cfg->Dram.Blue         = (UINT8)Val; break;
 +    default: break;
 +  }
 +}
@@ -2146,6 +2243,497 @@ index 0000000000..ce556942e6
 +}
 +
 +STATIC
++UINT16
++MysticGetPchSmbusIoBase (
++  VOID
++  )
++{
++  UINTN   PciBase;
++  UINT16  Vid;
++  UINT16  Cmd;
++  UINT32  Bar4;
++
++  PciBase = PCI_LIB_ADDRESS (0, 31, 4, 0);
++  Vid     = PciRead16 (PciBase + 0x00);
++  if ((Vid == 0xFFFF) || (Vid != 0x8086)) {
++    return 0;
++  }
++
++  Cmd = PciRead16 (PciBase + 0x04);
++  if ((Cmd & 0x01U) == 0) {
++    return 0;
++  }
++
++  Bar4 = PciRead32 (PciBase + 0x20);
++  return (UINT16)(Bar4 & 0xFFE0U);
++}
++
++STATIC
++BOOLEAN
++MysticSmbusWaitReady (
++  IN UINT16  Base
++  )
++{
++  UINTN  Loops;
++
++  for (Loops = 0; Loops < 25000; Loops++) {
++    if ((IoRead8 (Base + SMBHSTSTAT) & SMBHSTSTS_HOST_BUSY) == 0) {
++      IoWrite8 (Base + SMBHSTSTAT, 0xFF);
++      return TRUE;
++    }
++
++    gBS->Stall (2);
++  }
++
++  return FALSE;
++}
++
++STATIC
++BOOLEAN
++MysticSmbusExecute (
++  IN UINT16  Base
++  )
++{
++  UINTN  Loops;
++  UINT8  Status;
++
++  IoWrite8 (Base + SMBHSTCTL, (UINT8)(IoRead8 (Base + SMBHSTCTL) | SMBHSTCNT_START));
++
++  for (Loops = 0; Loops < 25000; Loops++) {
++    Status = IoRead8 (Base + SMBHSTSTAT);
++    if ((Status & SMBHSTSTS_HOST_BUSY) == 0) {
++      Status &= (UINT8) ~(SMBHSTSTS_BYTE_DONE | SMBHSTSTS_INUSE_STS | SMBHSTSTS_SMBALERT_STS);
++      if (Status != 0) {
++        IoWrite8 (Base + SMBHSTSTAT, 0xFF);
++        return (BOOLEAN)(Status == SMBHSTSTS_INTR);
++      }
++    }
++
++    gBS->Stall (2);
++  }
++
++  return FALSE;
++}
++
++STATIC
++BOOLEAN
++MysticSmbusReadByteData (
++  IN  UINT16  Base,
++  IN  UINT8   Addr,
++  IN  UINT8   Reg,
++  OUT UINT8   *OutVal
++  )
++{
++  if (!MysticSmbusWaitReady (Base)) {
++    return FALSE;
++  }
++
++  IoWrite8 (Base + SMBHSTCTL, I801_BYTE_DATA);
++  IoWrite8 (Base + SMBXMITADD, (UINT8)((Addr << 1) | 1U));
++  IoWrite8 (Base + SMBHSTCMD, Reg);
++  IoWrite8 (Base + SMBHSTDAT0, 0);
++  IoWrite8 (Base + SMBHSTDAT1, 0);
++  if (!MysticSmbusExecute (Base)) {
++    return FALSE;
++  }
++
++  *OutVal = IoRead8 (Base + SMBHSTDAT0);
++  return TRUE;
++}
++
++STATIC
++BOOLEAN
++MysticSmbusWriteByteData (
++  IN UINT16  Base,
++  IN UINT8   Addr,
++  IN UINT8   Reg,
++  IN UINT8   Val
++  )
++{
++  if (!MysticSmbusWaitReady (Base)) {
++    return FALSE;
++  }
++
++  IoWrite8 (Base + SMBHSTCTL, I801_BYTE_DATA);
++  IoWrite8 (Base + SMBXMITADD, (UINT8)((Addr << 1) | 0U));
++  IoWrite8 (Base + SMBHSTCMD, Reg);
++  IoWrite8 (Base + SMBHSTDAT0, Val);
++  return MysticSmbusExecute (Base);
++}
++
++STATIC
++BOOLEAN
++MysticSmbusWriteWordData (
++  IN UINT16  Base,
++  IN UINT8   Addr,
++  IN UINT8   Reg,
++  IN UINT16  Val
++  )
++{
++  if (!MysticSmbusWaitReady (Base)) {
++    return FALSE;
++  }
++
++  IoWrite8 (Base + SMBHSTCTL, I801_WORD_DATA);
++  IoWrite8 (Base + SMBXMITADD, (UINT8)((Addr << 1) | 0U));
++  IoWrite8 (Base + SMBHSTCMD, Reg);
++  IoWrite8 (Base + SMBHSTDAT0, (UINT8)(Val & 0xFFU));
++  IoWrite8 (Base + SMBHSTDAT1, (UINT8)((Val >> 8) & 0xFFU));
++  return MysticSmbusExecute (Base);
++}
++
++STATIC
++BOOLEAN
++MysticEneRegRead (
++  IN  UINT16  Base,
++  IN  UINT8   Addr,
++  IN  UINT16  EneReg,
++  OUT UINT8   *OutVal
++  )
++{
++  UINT16  Swapped;
++
++  Swapped = (UINT16)((EneReg << 8) | (EneReg >> 8));
++  if (!MysticSmbusWriteWordData (Base, Addr, 0x00, Swapped)) {
++    return FALSE;
++  }
++
++  return MysticSmbusReadByteData (Base, Addr, 0x81, OutVal);
++}
++
++STATIC
++BOOLEAN
++MysticEneRegWrite (
++  IN UINT16  Base,
++  IN UINT8   Addr,
++  IN UINT16  EneReg,
++  IN UINT8   Val
++  )
++{
++  UINT16  Swapped;
++
++  Swapped = (UINT16)((EneReg << 8) | (EneReg >> 8));
++  if (!MysticSmbusWriteWordData (Base, Addr, 0x00, Swapped)) {
++    return FALSE;
++  }
++
++  return MysticSmbusWriteByteData (Base, Addr, 0x01, Val);
++}
++
++STATIC
++BOOLEAN
++MysticEneCheckSigA0 (
++  IN UINT16  Base,
++  IN UINT8   Addr
++  )
++{
++  UINT8  Idx;
++  UINT8  Val;
++
++  for (Idx = 0; Idx < 16; Idx++) {
++    if (!MysticSmbusReadByteData (Base, Addr, (UINT8)(0xA0U + Idx), &Val) || (Val != Idx)) {
++      return FALSE;
++    }
++  }
++
++  return TRUE;
++}
++
++STATIC
++VOID
++MysticProbeDramRgb (
++  IN UINT16  Base
++  )
++{
++  UINT8    Slot;
++  UINT8    Target;
++  UINT8    Dummy;
++  UINT8    Addr;
++  UINT8    Idx;
++  CHAR8    Micron[16];
++  CHAR8    DevName[16];
++  BOOLEAN  ReadOk;
++  BOOLEAN  IsV2;
++  UINT8    C2;
++  UINT8    C3;
++  UINT8    Leds;
++  UINT8    MaxLeds;
++
++  if (mDramProbed) {
++    return;
++  }
++
++  mDramProbed      = TRUE;
++  mDramModuleCount = 0;
++
++  Target = ENE_DRAM_ADDR_MIN;
++  for (Slot = 0; Slot < 4; Slot++) {
++    if (!MysticEneCheckSigA0 (Base, ENE_DRAM_UNMAPPED_ADDR)) {
++      break;
++    }
++
++    while ((Target < ENE_DRAM_UNMAPPED_ADDR) &&
++           MysticSmbusReadByteData (Base, Target, 0xA0, &Dummy))
++    {
++      Target++;
++    }
++
++    if (Target >= ENE_DRAM_UNMAPPED_ADDR) {
++      break;
++    }
++
++    MysticEneRegWrite (Base, ENE_DRAM_UNMAPPED_ADDR, ENE_REG_SLOT_INDEX, Slot);
++    MysticEneRegWrite (Base, ENE_DRAM_UNMAPPED_ADDR, ENE_REG_I2C_ADDRESS, (UINT8)(Target << 1));
++    Target++;
++  }
++
++  for (Addr = ENE_DRAM_ADDR_MIN;
++       (Addr <= ENE_DRAM_ADDR_MAX) && (mDramModuleCount < ARRAY_SIZE (mDramModules));
++       Addr++)
++  {
++    if (!MysticEneCheckSigA0 (Base, Addr)) {
++      continue;
++    }
++
++    ReadOk = TRUE;
++    for (Idx = 0; Idx < 16; Idx++) {
++      if (!MysticEneRegRead (Base, Addr, (UINT16)(ENE_REG_MICRON_CHECK + Idx), (UINT8 *)&Micron[Idx]) ||
++          !MysticEneRegRead (Base, Addr, (UINT16)(ENE_REG_DEVICE_NAME + Idx), (UINT8 *)&DevName[Idx]))
++      {
++        ReadOk = FALSE;
++        break;
++      }
++    }
++
++    if (!ReadOk) {
++      continue;
++    }
++
++    DevName[15] = '\0';
++    if (AsciiStrnCmp (Micron, "Micron", 6) == 0) {
++      continue;
++    }
++
++    if (AsciiStrnCmp (DevName, "DIMM_LED-", 9) == 0) {
++      IsV2 = FALSE;
++    } else if (AsciiStrnCmp (DevName, "AUDA", 4) == 0) {
++      IsV2 = (BOOLEAN)(AsciiStrStr (DevName, "E8K4") == NULL);
++    } else {
++      continue;
++    }
++
++    if (!MysticEneRegRead (Base, Addr, ENE_REG_CONFIG_TABLE + 0x02, &C2) ||
++        !MysticEneRegRead (Base, Addr, ENE_REG_CONFIG_TABLE + 0x03, &C3))
++    {
++      continue;
++    }
++
++    Leds = (C2 != 0) ? C2 : C3;
++    if (Leds == 0) {
++      continue;
++    }
++
++    MaxLeds = IsV2 ? 16 : 10;
++    if (Leds > MaxLeds) {
++      Leds = MaxLeds;
++    }
++
++    mDramModules[mDramModuleCount].Addr      = Addr;
++    mDramModules[mDramModuleCount].LedCount  = Leds;
++    mDramModules[mDramModuleCount].EffectReg = IsV2 ? ENE_REG_COLORS_EFFECT_V2 : ENE_REG_COLORS_EFFECT_V1;
++    mDramModuleCount++;
++  }
++}
++
++STATIC
++BOOLEAN
++MysticBuildDramPlan (
++  IN  CONST MYSTIC_LIGHT_CFG  *Cfg,
++  OUT ENE_DRAM_PLAN           *Plan
++  )
++{
++  CONST MYSTIC_ZONE_CFG  *Zone;
++  UINT8                  MaxMode;
++  UINT8                  Bright;
++  UINT8                  RawR;
++  UINT8                  RawG;
++  UINT8                  RawB;
++
++  if ((Cfg == NULL) || (Plan == NULL) ||
++      (Cfg->DramCtrlMode > DRAM_RGB_CTRL_MAX) ||
++      (Cfg->DramCtrlMode == DRAM_RGB_PASSTHROUGH))
++  {
++    return FALSE;
++  }
++
++  ZeroMem (Plan, sizeof (*Plan));
++  if (Cfg->DramCtrlMode == DRAM_RGB_INDEPENDENT) {
++    Zone    = &Cfg->Dram;
++    MaxMode = DRAM_MODE_MAX;
++  } else {
++    if (Cfg->Enable == 0) {
++      Plan->EneMode     = ENE_HW_MODE_OFF;
++      Plan->EneSpeed    = 0x02;
++      Plan->WriteColors = TRUE;
++      return TRUE;
++    }
++
++    if ((Cfg->CtrlMode == MYSTIC_CTRL_PASSTHROUGH) || (Cfg->CtrlMode > MYSTIC_CTRL_MAX)) {
++      return FALSE;
++    }
++
++    Zone    = (Cfg->CtrlMode == MYSTIC_CTRL_PER_HEADER) ? &Cfg->Jargb1 : &Cfg->Sync;
++    MaxMode = MYSTIC_MODE_MAX;
++  }
++
++  if ((Zone->Mode == MYSTIC_MODE_KEEP_OS) || (Zone->Mode > MaxMode)) {
++    return FALSE;
++  }
++
++  if (Zone->Speed == 1) {
++    Plan->EneSpeed = 0x02;
++  } else if (Zone->Speed >= 2) {
++    Plan->EneSpeed = 0x00;
++  } else {
++    Plan->EneSpeed = 0x03;
++  }
++
++  Bright = ((Zone->Brightness == 0) || (Zone->Brightness > 10)) ? 10 : Zone->Brightness;
++  MysticResolveZoneRgb (Zone, &RawR, &RawG, &RawB);
++  Plan->Red         = (UINT8)(((UINT32)RawR * Bright + 5U) / 10U);
++  Plan->Green       = (UINT8)(((UINT32)RawG * Bright + 5U) / 10U);
++  Plan->Blue        = (UINT8)(((UINT32)RawB * Bright + 5U) / 10U);
++  Plan->WriteColors = TRUE;
++
++  switch (Zone->Mode) {
++    case MYSTIC_MODE_OFF:
++      Plan->EneMode = ENE_HW_MODE_OFF;
++      Plan->Red     = 0;
++      Plan->Blue    = 0;
++      Plan->Green   = 0;
++      return TRUE;
++    case MYSTIC_MODE_RAINBOW_WAVE:
++      Plan->EneMode     = ENE_HW_MODE_RAINBOW;
++      Plan->WriteColors = FALSE;
++      return TRUE;
++    case MYSTIC_MODE_COLOR_CYCLE:
++      Plan->EneMode     = ENE_HW_MODE_SPECTRUM_CYCLE;
++      Plan->WriteColors = FALSE;
++      return TRUE;
++    case DRAM_MODE_RAINBOW_CHASE:
++      Plan->EneMode     = ENE_HW_MODE_RAINBOW_CHASE;
++      Plan->WriteColors = FALSE;
++      return TRUE;
++    case MYSTIC_MODE_BREATHING:
++      Plan->EneMode = ENE_HW_MODE_BREATHING;
++      return TRUE;
++    case MYSTIC_MODE_FLASHING:
++    case MYSTIC_MODE_DOUBLE_FLASHING:
++      Plan->EneMode = ENE_HW_MODE_FLASHING;
++      return TRUE;
++    case DRAM_MODE_CHASE_FADE:
++      Plan->EneMode = ENE_HW_MODE_CHASE_FADE;
++      return TRUE;
++    case MYSTIC_MODE_STATIC:
++    default:
++      Plan->EneMode = ENE_HW_MODE_STATIC;
++      return TRUE;
++  }
++}
++
++STATIC
++BOOLEAN
++MysticApplyDramRgb (
++  IN CONST MYSTIC_LIGHT_CFG  *Cfg
++  )
++{
++  UINT16         SmbusBase;
++  ENE_DRAM_PLAN  Plan;
++  UINTN          Idx;
++  UINT8          Led;
++  UINT16         RegBase;
++  UINT8          CurDirect;
++  UINT8          CurMode;
++  UINT8          CurSpeed;
++  UINT8          CurDir;
++  UINT8          R0;
++  UINT8          B0;
++  UINT8          G0;
++  BOOLEAN        Same;
++  UINT8          SavedHostc;
++  UINTN          PciBase;
++
++  SmbusBase = MysticGetPchSmbusIoBase ();
++  if (SmbusBase == 0) {
++    return FALSE;
++  }
++
++  PciBase    = PCI_LIB_ADDRESS (0, 31, 4, 0);
++  SavedHostc = PciRead8 (PciBase + 0x40);
++  if ((SavedHostc & 0x04U) != 0) {
++    PciWrite8 (PciBase + 0x40, (UINT8)(SavedHostc & ~0x04U));
++  }
++
++  MysticProbeDramRgb (SmbusBase);
++  if ((mDramModuleCount == 0) || !MysticBuildDramPlan (Cfg, &Plan)) {
++    if ((SavedHostc & 0x04U) != 0) {
++      PciWrite8 (PciBase + 0x40, SavedHostc);
++    }
++
++    return FALSE;
++  }
++
++  for (Idx = 0; Idx < mDramModuleCount; Idx++) {
++    Same = FALSE;
++    if (MysticEneRegRead (SmbusBase, mDramModules[Idx].Addr, ENE_REG_DIRECT, &CurDirect) &&
++        MysticEneRegRead (SmbusBase, mDramModules[Idx].Addr, ENE_REG_MODE, &CurMode) &&
++        MysticEneRegRead (SmbusBase, mDramModules[Idx].Addr, ENE_REG_SPEED, &CurSpeed) &&
++        MysticEneRegRead (SmbusBase, mDramModules[Idx].Addr, ENE_REG_DIRECTION, &CurDir))
++    {
++      Same = (BOOLEAN)((CurDirect == 0) &&
++                       (CurMode == Plan.EneMode) &&
++                       (CurSpeed == Plan.EneSpeed) &&
++                       (CurDir == Plan.EneDirection));
++      if (Same && Plan.WriteColors) {
++        if (MysticEneRegRead (SmbusBase, mDramModules[Idx].Addr, mDramModules[Idx].EffectReg + 0, &R0) &&
++            MysticEneRegRead (SmbusBase, mDramModules[Idx].Addr, mDramModules[Idx].EffectReg + 1, &B0) &&
++            MysticEneRegRead (SmbusBase, mDramModules[Idx].Addr, mDramModules[Idx].EffectReg + 2, &G0))
++        {
++          Same = (BOOLEAN)((R0 == Plan.Red) && (B0 == Plan.Blue) && (G0 == Plan.Green));
++        } else {
++          Same = FALSE;
++        }
++      }
++    }
++
++    if (Same) {
++      continue;
++    }
++
++    if (Plan.WriteColors) {
++      for (Led = 0; Led < mDramModules[Idx].LedCount; Led++) {
++        RegBase = (UINT16)(mDramModules[Idx].EffectReg + 3U * Led);
++        MysticEneRegWrite (SmbusBase, mDramModules[Idx].Addr, RegBase + 0, Plan.Red);
++        MysticEneRegWrite (SmbusBase, mDramModules[Idx].Addr, RegBase + 1, Plan.Blue);
++        MysticEneRegWrite (SmbusBase, mDramModules[Idx].Addr, RegBase + 2, Plan.Green);
++      }
++    }
++
++    MysticEneRegWrite (SmbusBase, mDramModules[Idx].Addr, ENE_REG_MODE, Plan.EneMode);
++    MysticEneRegWrite (SmbusBase, mDramModules[Idx].Addr, ENE_REG_SPEED, Plan.EneSpeed);
++    MysticEneRegWrite (SmbusBase, mDramModules[Idx].Addr, ENE_REG_DIRECTION, Plan.EneDirection);
++    MysticEneRegWrite (SmbusBase, mDramModules[Idx].Addr, ENE_REG_DIRECT, 0x00);
++    MysticEneRegWrite (SmbusBase, mDramModules[Idx].Addr, ENE_REG_APPLY, ENE_APPLY_VAL);
++  }
++
++  if ((SavedHostc & 0x04U) != 0) {
++    PciWrite8 (PciBase + 0x40, SavedHostc);
++  }
++
++  return TRUE;
++}
++
++STATIC
 +BOOLEAN
 +MysticApplyHardware (
 +  IN CONST MYSTIC_LIGHT_CFG  *Cfg,
@@ -2169,10 +2757,12 @@ index 0000000000..ce556942e6
 +  UINT8                         TargetReport[MYSTIC_LIGHT_REPORT52_LEN];
 +  BOOLEAN                       CurValid;
 +  BOOLEAN                       Applied;
++  BOOLEAN                       DramApplied;
 +
 +  HandleCount  = 0;
 +  HandleBuffer = NULL;
 +  Applied      = FALSE;
++  DramApplied  = MysticApplyDramRgb (Cfg);
 +  Status       = gBS->LocateHandleBuffer (
 +                        ByProtocol,
 +                        &gEfiUsbIoProtocolGuid,
@@ -2181,7 +2771,7 @@ index 0000000000..ce556942e6
 +                        &HandleBuffer
 +                        );
 +  if (EFI_ERROR (Status) || (HandleBuffer == NULL)) {
-+    return FALSE;
++    return DramApplied;
 +  }
 +
 +  for (Index = 0; Index < HandleCount; Index++) {
@@ -2270,7 +2860,7 @@ index 0000000000..ce556942e6
 +  }
 +
 +  FreePool (HandleBuffer);
-+  return Applied;
++  return (BOOLEAN)(Applied || DramApplied);
 +}
 +
 +BOOLEAN
@@ -2515,12 +3105,12 @@ index 0000000000..ce556942e6
 +  CopyMem (&mPreviewCfg, &SavedCfg, sizeof (SavedCfg));
 +  mPreviewDirty = FALSE;
 +}
-diff --git a/UefiPayloadPkg/Library/MysticLightLib/MysticLightLib.inf b/UefiPayloadPkg/Library/MysticLightLib/MysticLightLib.inf
+diff --git i/UefiPayloadPkg/Library/MysticLightLib/MysticLightLib.inf w/UefiPayloadPkg/Library/MysticLightLib/MysticLightLib.inf
 new file mode 100644
-index 0000000000..243f00d98b
+index 0000000000..658478842d
 --- /dev/null
-+++ b/UefiPayloadPkg/Library/MysticLightLib/MysticLightLib.inf
-@@ -0,0 +1,36 @@
++++ w/UefiPayloadPkg/Library/MysticLightLib/MysticLightLib.inf
+@@ -0,0 +1,38 @@
 +## @file
 +#  MSI Mystic Light USB HID RGB Controller (1462:7d98) library instance.
 +#
@@ -2547,7 +3137,9 @@ index 0000000000..243f00d98b
 +  BaseLib
 +  BaseMemoryLib
 +  DebugLib
++  IoLib
 +  MemoryAllocationLib
++  PciLib
 +  UefiBootServicesTableLib
 +  UefiRuntimeServicesTableLib
 +
@@ -2557,11 +3149,11 @@ index 0000000000..243f00d98b
 +
 +[Protocols]
 +  gEfiUsbIoProtocolGuid           ## CONSUMES
-diff --git a/UefiPayloadPkg/Library/PlatformBootManagerLib/MysticLight.c b/UefiPayloadPkg/Library/PlatformBootManagerLib/MysticLight.c
+diff --git i/UefiPayloadPkg/Library/PlatformBootManagerLib/MysticLight.c w/UefiPayloadPkg/Library/PlatformBootManagerLib/MysticLight.c
 new file mode 100644
 index 0000000000..7ffe0c95b0
 --- /dev/null
-+++ b/UefiPayloadPkg/Library/PlatformBootManagerLib/MysticLight.c
++++ w/UefiPayloadPkg/Library/PlatformBootManagerLib/MysticLight.c
 @@ -0,0 +1,49 @@
 +/** @file
 +  MSI Mystic Light USB HID RGB Controller (1462:7d98) POST & ReadyToBoot sync.
@@ -2612,11 +3204,11 @@ index 0000000000..7ffe0c95b0
 +    }
 +  }
 +}
-diff --git a/UefiPayloadPkg/Library/PlatformBootManagerLib/PlatformBootManager.c b/UefiPayloadPkg/Library/PlatformBootManagerLib/PlatformBootManager.c
-index 4117f4c214..f153214189 100644
---- a/UefiPayloadPkg/Library/PlatformBootManagerLib/PlatformBootManager.c
-+++ b/UefiPayloadPkg/Library/PlatformBootManagerLib/PlatformBootManager.c
-@@ -413,6 +413,41 @@ PlatformRegisterBootManagerEntryNotifyCallback (
+diff --git i/UefiPayloadPkg/Library/PlatformBootManagerLib/PlatformBootManager.c w/UefiPayloadPkg/Library/PlatformBootManagerLib/PlatformBootManager.c
+index 4117f4c214..464401fe48 100644
+--- i/UefiPayloadPkg/Library/PlatformBootManagerLib/PlatformBootManager.c
++++ w/UefiPayloadPkg/Library/PlatformBootManagerLib/PlatformBootManager.c
+@@ -413,6 +413,107 @@ PlatformRegisterBootManagerEntryNotifyCallback (
    }
  }
  
@@ -2655,10 +3247,76 @@ index 4117f4c214..f153214189 100644
 +  }
 +}
 +
++/**
++  Apply the coreboot CFR "bootup_numlock" keyboard NumLock state (default ON)
++  across all connected SimpleTextInputEx keyboards after ConnectAll().
++**/
++STATIC
++VOID
++PlatformSyncBootupNumLockFromCfr (
++  VOID
++  )
++{
++  EFI_STATUS                         Status;
++  UINT64                             RawNumLock;
++  UINTN                              DataSize;
++  BOOLEAN                            NumLockOn;
++  EFI_KEY_TOGGLE_STATE               ToggleState;
++  UINTN                              HandleCount;
++  EFI_HANDLE                         *HandleBuffer;
++  UINTN                              Index;
++  EFI_SIMPLE_TEXT_INPUT_EX_PROTOCOL  *SimpleEx;
++
++  NumLockOn  = TRUE;
++  RawNumLock = 1;
++  DataSize   = sizeof (RawNumLock);
++  Status     = gRT->GetVariable (
++                      L"bootup_numlock",
++                      &gEficorebootNvDataGuid,
++                      NULL,
++                      &DataSize,
++                      &RawNumLock
++                      );
++  if (!EFI_ERROR (Status) && (DataSize > 0)) {
++    NumLockOn = (RawNumLock != 0);
++  }
++
++  ToggleState = EFI_TOGGLE_STATE_VALID;
++  if (NumLockOn) {
++    ToggleState |= EFI_NUM_LOCK_ACTIVE;
++  }
++
++  HandleCount  = 0;
++  HandleBuffer = NULL;
++  Status       = gBS->LocateHandleBuffer (
++                        ByProtocol,
++                        &gEfiSimpleTextInputExProtocolGuid,
++                        NULL,
++                        &HandleCount,
++                        &HandleBuffer
++                        );
++  if (EFI_ERROR (Status) || (HandleBuffer == NULL)) {
++    return;
++  }
++
++  for (Index = 0; Index < HandleCount; Index++) {
++    Status = gBS->HandleProtocol (
++                    HandleBuffer[Index],
++                    &gEfiSimpleTextInputExProtocolGuid,
++                    (VOID **)&SimpleEx
++                    );
++    if (!EFI_ERROR (Status) && (SimpleEx != NULL)) {
++      SimpleEx->SetState (SimpleEx, &ToggleState);
++    }
++  }
++
++  FreePool (HandleBuffer);
++}
++
  /**
    Do the platform specific action before the console is connected.
  
-@@ -434,6 +469,8 @@ PlatformBootManagerBeforeConsole (
+@@ -434,6 +535,8 @@ PlatformBootManagerBeforeConsole (
    EFI_BOOT_MANAGER_LOAD_OPTION  BootOption;
    BOOLEAN                       ConsoleInitialized;
  
@@ -2667,7 +3325,7 @@ index 4117f4c214..f153214189 100644
    //
    // Register ENTER as CONTINUE key
    //
-@@ -533,14 +570,18 @@ PlatformBootManagerAfterConsole (
+@@ -533,14 +636,19 @@ PlatformBootManagerAfterConsole (
    //
    if (BootSplashRequiresConnect ()) {
      EfiBootManagerConnectAll ();
@@ -2682,14 +3340,15 @@ index 4117f4c214..f153214189 100644
    }
  
 +  PlatformEnableGopWriteCombining ();
++  PlatformSyncBootupNumLockFromCfr ();
 +
    //
    // Active BOOT_ON_FLASH_UPDATE mode means that at least one capsule has been
    // discovered by a bootloader and passed for further processing into EDK which
-diff --git a/UefiPayloadPkg/Library/PlatformBootManagerLib/PlatformBootManager.h b/UefiPayloadPkg/Library/PlatformBootManagerLib/PlatformBootManager.h
+diff --git i/UefiPayloadPkg/Library/PlatformBootManagerLib/PlatformBootManager.h w/UefiPayloadPkg/Library/PlatformBootManagerLib/PlatformBootManager.h
 index 13c70065bc..5090f5a900 100644
---- a/UefiPayloadPkg/Library/PlatformBootManagerLib/PlatformBootManager.h
-+++ b/UefiPayloadPkg/Library/PlatformBootManagerLib/PlatformBootManager.h
+--- i/UefiPayloadPkg/Library/PlatformBootManagerLib/PlatformBootManager.h
++++ w/UefiPayloadPkg/Library/PlatformBootManagerLib/PlatformBootManager.h
 @@ -101,6 +101,15 @@ BootSplashApply (
    VOID
    );
@@ -2706,10 +3365,10 @@ index 13c70065bc..5090f5a900 100644
  /**
    Use SystemTable Conout to stop video based Simple Text Out consoles from going
    to the video device. Put up LogoFile on every video device that is a console.
-diff --git a/UefiPayloadPkg/Library/PlatformBootManagerLib/PlatformBootManagerLib.inf b/UefiPayloadPkg/Library/PlatformBootManagerLib/PlatformBootManagerLib.inf
-index d1a15df444..2dc8e384cb 100644
---- a/UefiPayloadPkg/Library/PlatformBootManagerLib/PlatformBootManagerLib.inf
-+++ b/UefiPayloadPkg/Library/PlatformBootManagerLib/PlatformBootManagerLib.inf
+diff --git i/UefiPayloadPkg/Library/PlatformBootManagerLib/PlatformBootManagerLib.inf w/UefiPayloadPkg/Library/PlatformBootManagerLib/PlatformBootManagerLib.inf
+index d1a15df444..e371961306 100644
+--- i/UefiPayloadPkg/Library/PlatformBootManagerLib/PlatformBootManagerLib.inf
++++ w/UefiPayloadPkg/Library/PlatformBootManagerLib/PlatformBootManagerLib.inf
 @@ -27,11 +27,13 @@
    PlatformBootManager.c
    PlatformBootManager.h
@@ -2732,15 +3391,22 @@ index d1a15df444..2dc8e384cb 100644
    PcdLib
    DxeServicesLib
    MemoryAllocationLib
-@@ -52,6 +55,7 @@
+@@ -52,13 +55,22 @@
    PlatformHookLib
    CapsuleLib
    HobLib
-+  MtrrLib
++  CacheMaintenanceLib
    TcgPhysicalPresenceLib
    Tcg2PhysicalPresenceLib
  
-@@ -59,6 +63,7 @@
++[LibraryClasses.IA32]
++  MtrrLib
++
++[LibraryClasses.X64]
++  MtrrLib
++  CpuPageTableLib
++
+ [Guids]
    gEfiEndOfDxeEventGroupGuid
    gUefiShellFileGuid
    gUefiPayloadBootSplashGuid
@@ -2748,7 +3414,7 @@ index d1a15df444..2dc8e384cb 100644
  
  [Protocols]
    gEfiGenericMemTestProtocolGuid  ## CONSUMES
-@@ -71,6 +76,7 @@
+@@ -71,6 +83,7 @@
    gEfiSmmAccess2ProtocolGuid
    gEfiSerialIoProtocolGuid
    gEfiPciRootBridgeIoProtocolGuid
@@ -2756,23 +3422,31 @@ index d1a15df444..2dc8e384cb 100644
  
  [Pcd]
    gEfiMdePkgTokenSpaceGuid.PcdPlatformBootTimeOut
-diff --git a/UefiPayloadPkg/Library/PlatformBootManagerLib/PlatformConsole.c b/UefiPayloadPkg/Library/PlatformBootManagerLib/PlatformConsole.c
-index e92d12e991..3543b9bb06 100644
---- a/UefiPayloadPkg/Library/PlatformBootManagerLib/PlatformConsole.c
-+++ b/UefiPayloadPkg/Library/PlatformBootManagerLib/PlatformConsole.c
-@@ -9,6 +9,11 @@ SPDX-License-Identifier: BSD-2-Clause-Patent
+diff --git i/UefiPayloadPkg/Library/PlatformBootManagerLib/PlatformConsole.c w/UefiPayloadPkg/Library/PlatformBootManagerLib/PlatformConsole.c
+index e92d12e991..cdf4c2e688 100644
+--- i/UefiPayloadPkg/Library/PlatformBootManagerLib/PlatformConsole.c
++++ w/UefiPayloadPkg/Library/PlatformBootManagerLib/PlatformConsole.c
+@@ -9,6 +9,19 @@ SPDX-License-Identifier: BSD-2-Clause-Patent
  #include "PlatformBootManager.h"
  #include "PlatformConsole.h"
  #include <Guid/SerialPortLibVendor.h>
 +#include <Protocol/SerialIo.h>
 +#include <Protocol/GraphicsOutput.h>
++#include <Library/CacheMaintenanceLib.h>
++#include <Library/CpuLib.h>
++#if defined (MDE_CPU_IA32) || defined (MDE_CPU_X64)
 +#include <Library/MtrrLib.h>
++#endif
++#if defined (MDE_CPU_X64)
++#include <Library/CpuPageTableLib.h>
++#include <Register/Intel/ArchitecturalMsr.h>
++#endif
 +
 +extern EFI_GUID  gEficorebootNvDataGuid;
  
  #define PCI_DEVICE_PATH_NODE(Func, Dev) \
    { \
-@@ -370,6 +375,172 @@ DetectAndPreparePlatformPciDevicePath (
+@@ -370,6 +383,396 @@ DetectAndPreparePlatformPciDevicePath (
    @retval EFI_STATUS - Callback function failed.
  
  **/
@@ -2853,6 +3527,228 @@ index e92d12e991..3543b9bb06 100644
 +STATIC EFI_PHYSICAL_ADDRESS  mLastGopWcBase = 0;
 +STATIC UINT64                mLastGopWcSize = 0;
 +
++#if defined (MDE_CPU_X64)
++#define PAT_MEMORY_TYPE_WC  0x01ULL
++#define PAT_SLOT_DEFAULT_WC 5U
++#define CR0_WP_BIT          BIT16
++#define CR4_LA57_BIT        BIT12
++#define CPUID_EXT_INFO      0x80000000U
++#define CPUID_EXT_FEATURES  0x80000001U
++#define CPUID_EDX_PAGE1GB   BIT26
++
++/**
++  Ensure at least one slot in IA32_PAT (MSR 0x277) encodes Write-Combining (0x01)
++  and return its 3-bit PAT index (bit2=PAT, bit1=PCD, bit0=PWT).
++  Per Intel SDM Vol. 3A Table 11-7, PAT=WC produces effective memory type WC
++  even when underlying MTRRs are Uncacheable (UC) and PcdCpuDisableMtrrProgramming
++  is TRUE.
++**/
++STATIC
++UINT8
++EnsurePatWriteCombiningSlot (
++  VOID
++  )
++{
++  UINT64   PatMsr;
++  UINT64   NewPatMsr;
++  UINT8    Slot;
++  BOOLEAN  InterruptState;
++
++  PatMsr = AsmReadMsr64 (MSR_IA32_PAT);
++  for (Slot = 0; Slot < 8; Slot++) {
++    if (((PatMsr >> (Slot * 8)) & 0xFFULL) == PAT_MEMORY_TYPE_WC) {
++      return Slot;
++    }
++  }
++
++  //
++  // Program PA5 (PAT=1, PCD=0, PWT=1) to WC (0x01). PA0..PA3 (PAT=0) remain
++  // completely untouched for all existing identity-mapped pages.
++  //
++  NewPatMsr = (PatMsr & ~(0xFFULL << (PAT_SLOT_DEFAULT_WC * 8))) |
++              (PAT_MEMORY_TYPE_WC << (PAT_SLOT_DEFAULT_WC * 8));
++
++  InterruptState = SaveAndDisableInterrupts ();
++  AsmDisableCache ();
++  CpuFlushTlb ();
++  AsmWriteMsr64 (MSR_IA32_PAT, NewPatMsr);
++  CpuFlushTlb ();
++  AsmEnableCache ();
++  SetInterruptState (InterruptState);
++
++  return PAT_SLOT_DEFAULT_WC;
++}
++
++/**
++  Remap [FbBase, FbBase + FbSize) as Write-Combining (WC) in the active x64
++  page tables using IA32_PAT + CpuPageTableLib without modifying MTRRs.
++**/
++STATIC
++RETURN_STATUS
++MapGopFrameBufferPatWc (
++  IN EFI_PHYSICAL_ADDRESS  FbBase,
++  IN UINT64                FbSize
++  )
++{
++  EFI_PHYSICAL_ADDRESS  AlignedBase;
++  UINT64                AlignedEnd;
++  UINT64                AlignedSize;
++  UINT8                 WcSlot;
++  UINTN                 Cr0;
++  UINTN                 Cr4;
++  UINT32                MaxExtLeaf;
++  UINT32                ExtEdx;
++  BOOLEAN               Page1GSupport;
++  PAGING_MODE           PagingMode;
++  UINTN                 PageTable;
++  IA32_MAP_ATTRIBUTE    MapAttribute;
++  IA32_MAP_ATTRIBUTE    MapMask;
++  UINTN                 BufferSize;
++  UINTN                 AllocatedPages;
++  EFI_PHYSICAL_ADDRESS  SplitBuffer;
++  EFI_STATUS            AllocStatus;
++  RETURN_STATUS         MapStatus;
++  BOOLEAN               IsModified;
++  BOOLEAN               InterruptState;
++  UINTN                 Attempt;
++
++  AlignedBase = FbBase & ~(UINT64)EFI_PAGE_MASK;
++  AlignedEnd  = ALIGN_VALUE (FbBase + FbSize, EFI_PAGE_SIZE);
++  if (AlignedEnd <= AlignedBase) {
++    return RETURN_INVALID_PARAMETER;
++  }
++
++  AlignedSize = AlignedEnd - AlignedBase;
++  WcSlot      = EnsurePatWriteCombiningSlot ();
++
++  Cr4           = AsmReadCr4 ();
++  Page1GSupport = FALSE;
++  AsmCpuid (CPUID_EXT_INFO, &MaxExtLeaf, NULL, NULL, NULL);
++  if (MaxExtLeaf >= CPUID_EXT_FEATURES) {
++    ExtEdx = 0;
++    AsmCpuid (CPUID_EXT_FEATURES, NULL, NULL, NULL, &ExtEdx);
++    Page1GSupport = ((ExtEdx & CPUID_EDX_PAGE1GB) != 0);
++  }
++
++  if ((Cr4 & CR4_LA57_BIT) != 0) {
++    PagingMode = Page1GSupport ? Paging5Level1GB : Paging5Level;
++  } else {
++    PagingMode = Page1GSupport ? Paging4Level1GB : Paging4Level;
++  }
++
++  PageTable = AsmReadCr3 () & ~EFI_PAGE_MASK;
++  if (PageTable == 0) {
++    return RETURN_UNSUPPORTED;
++  }
++
++  MapAttribute.Uint64             = 0;
++  MapAttribute.Bits.WriteThrough  = ((WcSlot & BIT0) != 0) ? 1 : 0;
++  MapAttribute.Bits.CacheDisabled = ((WcSlot & BIT1) != 0) ? 1 : 0;
++  MapAttribute.Bits.Pat           = ((WcSlot & BIT2) != 0) ? 1 : 0;
++
++  MapMask.Uint64             = 0;
++  MapMask.Bits.WriteThrough  = 1;
++  MapMask.Bits.CacheDisabled = 1;
++  MapMask.Bits.Pat           = 1;
++
++  BufferSize     = 0;
++  AllocatedPages = 0;
++  SplitBuffer    = 0;
++  MapStatus      = PageTableMap (
++                     &PageTable,
++                     PagingMode,
++                     NULL,
++                     &BufferSize,
++                     AlignedBase,
++                     AlignedSize,
++                     &MapAttribute,
++                     &MapMask,
++                     NULL
++                     );
++
++  for (Attempt = 0; (MapStatus == RETURN_BUFFER_TOO_SMALL) && (Attempt < 3); Attempt++) {
++    if (AllocatedPages > 0) {
++      gBS->FreePages (SplitBuffer, AllocatedPages);
++      AllocatedPages = 0;
++    }
++
++    AllocatedPages = EFI_SIZE_TO_PAGES (BufferSize);
++    AllocStatus    = gBS->AllocatePages (
++                            AllocateAnyPages,
++                            EfiBootServicesData,
++                            AllocatedPages,
++                            &SplitBuffer
++                            );
++    if (EFI_ERROR (AllocStatus)) {
++      return RETURN_OUT_OF_RESOURCES;
++    }
++
++    MapStatus = PageTableMap (
++                  &PageTable,
++                  PagingMode,
++                  NULL,
++                  &BufferSize,
++                  AlignedBase,
++                  AlignedSize,
++                  &MapAttribute,
++                  &MapMask,
++                  NULL
++                  );
++    if (BufferSize <= EFI_PAGES_TO_SIZE (AllocatedPages)) {
++      BufferSize = EFI_PAGES_TO_SIZE (AllocatedPages);
++      break;
++    }
++  }
++
++  if (RETURN_ERROR (MapStatus) && (MapStatus != RETURN_BUFFER_TOO_SMALL)) {
++    if (AllocatedPages > 0) {
++      gBS->FreePages (SplitBuffer, AllocatedPages);
++    }
++
++    return MapStatus;
++  }
++
++  IsModified     = FALSE;
++  InterruptState = SaveAndDisableInterrupts ();
++  Cr0            = AsmReadCr0 ();
++  if ((Cr0 & CR0_WP_BIT) != 0) {
++    AsmWriteCr0 (Cr0 & ~(UINTN)CR0_WP_BIT);
++  }
++
++  MapStatus = PageTableMap (
++                &PageTable,
++                PagingMode,
++                (AllocatedPages > 0) ? (VOID *)(UINTN)SplitBuffer : NULL,
++                &BufferSize,
++                AlignedBase,
++                AlignedSize,
++                &MapAttribute,
++                &MapMask,
++                &IsModified
++                );
++
++  if (!RETURN_ERROR (MapStatus) && IsModified) {
++    CpuFlushTlb ();
++  }
++
++  if ((Cr0 & CR0_WP_BIT) != 0) {
++    AsmWriteCr0 (Cr0);
++  }
++
++  SetInterruptState (InterruptState);
++
++  //
++  // Keep SplitBuffer allocated on success because active page-table entries in
++  // CR3 now reference the newly split page tables. Only free on error.
++  //
++  if (RETURN_ERROR (MapStatus) && (AllocatedPages > 0)) {
++    gBS->FreePages (SplitBuffer, AllocatedPages);
++  }
++
++  return MapStatus;
++}
++#endif
++
 +VOID
 +EFIAPI
 +PlatformEnableGopWriteCombining (
@@ -2867,13 +3763,7 @@ index e92d12e991..3543b9bb06 100644
 +  EFI_GRAPHICS_OUTPUT_PROTOCOL  *Gop;
 +  EFI_PHYSICAL_ADDRESS          FbBase;
 +  UINT64                        FbSize;
-+  UINT64                        WcSize;
-+  EFI_PHYSICAL_ADDRESS          AlignedBase;
-+  RETURN_STATUS                 MtrrStatus;
-+
-+  if (!IsMtrrSupported ()) {
-+    return;
-+  }
++  RETURN_STATUS                 WcStatus;
 +
 +  HandleCount  = 0;
 +  HandleBuffer = NULL;
@@ -2904,37 +3794,45 @@ index e92d12e991..3543b9bb06 100644
 +      continue;
 +    }
 +
-+    WcSize = 0x400000ULL;
-+    while ((WcSize < FbSize) && (WcSize < 0x8000000ULL)) {
-+      WcSize <<= 1;
-+    }
-+
-+    AlignedBase = FbBase & ~(WcSize - 1);
-+    if (((AlignedBase + WcSize) < (FbBase + FbSize)) && (WcSize < 0x8000000ULL)) {
-+      WcSize     <<= 1;
-+      AlignedBase  = FbBase & ~(WcSize - 1);
-+    }
-+
-+    if ((AlignedBase < 0x80000000ULL) || ((AlignedBase + WcSize) < (FbBase + FbSize))) {
++    if ((FbBase == mLastGopWcBase) && (FbSize == mLastGopWcSize)) {
 +      continue;
 +    }
 +
-+    if ((AlignedBase == mLastGopWcBase) && (WcSize == mLastGopWcSize)) {
-+      continue;
++    WcStatus = RETURN_UNSUPPORTED;
++#if defined (MDE_CPU_X64)
++    WcStatus = MapGopFrameBufferPatWc (FbBase, FbSize);
++#endif
++    if (RETURN_ERROR (WcStatus) && IsMtrrSupported ()) {
++      UINT64                WcSize;
++      EFI_PHYSICAL_ADDRESS  AlignedBase;
++
++      WcSize = 0x400000ULL;
++      while ((WcSize < FbSize) && (WcSize < 0x8000000ULL)) {
++        WcSize <<= 1;
++      }
++
++      AlignedBase = FbBase & ~(WcSize - 1);
++      if (((AlignedBase + WcSize) < (FbBase + FbSize)) && (WcSize < 0x8000000ULL)) {
++        WcSize     <<= 1;
++        AlignedBase  = FbBase & ~(WcSize - 1);
++      }
++
++      if ((AlignedBase >= 0x80000000ULL) && ((AlignedBase + WcSize) >= (FbBase + FbSize))) {
++        WcStatus = MtrrSetMemoryAttribute (AlignedBase, WcSize, CacheWriteCombining);
++      }
 +    }
 +
-+    MtrrStatus = MtrrSetMemoryAttribute (AlignedBase, WcSize, CacheWriteCombining);
-+    if (!RETURN_ERROR (MtrrStatus)) {
-+      mLastGopWcBase = AlignedBase;
-+      mLastGopWcSize = WcSize;
++    if (!RETURN_ERROR (WcStatus)) {
++      mLastGopWcBase = FbBase;
++      mLastGopWcSize = FbSize;
 +    }
 +
 +    DEBUG ((
 +      DEBUG_INFO,
-+      "GOP FrameBuffer WC MTRR [0x%lx + 0x%lx]: %r\n",
-+      (UINT64)AlignedBase,
-+      WcSize,
-+      MtrrStatus
++      "GOP FrameBuffer WC [0x%lx + 0x%lx]: %r\n",
++      (UINT64)FbBase,
++      FbSize,
++      WcStatus
 +      ));
 +  }
 +
@@ -2945,7 +3843,7 @@ index e92d12e991..3543b9bb06 100644
  EFI_STATUS
  EFIAPI
  AddDevicePathForOneSerialIoInstance (
-@@ -386,12 +557,29 @@ AddDevicePathForOneSerialIoInstance (
+@@ -386,12 +789,29 @@ AddDevicePathForOneSerialIoInstance (
                        &gEfiDevicePathProtocolGuid,
                        (VOID *)&DevicePath
                        );
@@ -2980,16 +3878,16 @@ index e92d12e991..3543b9bb06 100644
  }
  
  /**
-@@ -476,4 +664,5 @@ PlatformConsoleInit (
+@@ -476,4 +896,5 @@ PlatformConsoleInit (
    // Do platform specific PCI Device check and add them to ConOut, ConIn, ErrOut
    //
    DetectAndPreparePlatformPciDevicePaths (FALSE);
 +  PlatformEnableGopWriteCombining ();
  }
-diff --git a/UefiPayloadPkg/Library/PlatformBootManagerLib/PlatformConsole.h b/UefiPayloadPkg/Library/PlatformBootManagerLib/PlatformConsole.h
+diff --git i/UefiPayloadPkg/Library/PlatformBootManagerLib/PlatformConsole.h w/UefiPayloadPkg/Library/PlatformBootManagerLib/PlatformConsole.h
 index eaaf4e3ae9..4251559172 100644
---- a/UefiPayloadPkg/Library/PlatformBootManagerLib/PlatformConsole.h
-+++ b/UefiPayloadPkg/Library/PlatformBootManagerLib/PlatformConsole.h
+--- i/UefiPayloadPkg/Library/PlatformBootManagerLib/PlatformConsole.h
++++ w/UefiPayloadPkg/Library/PlatformBootManagerLib/PlatformConsole.h
 @@ -63,3 +63,9 @@ EFIAPI
  PlatformConsoleInit (
    VOID
@@ -3000,10 +3898,10 @@ index eaaf4e3ae9..4251559172 100644
 +PlatformEnableGopWriteCombining (
 +  VOID
 +  );
-diff --git a/UefiPayloadPkg/UefiPayloadPkg.dec b/UefiPayloadPkg/UefiPayloadPkg.dec
+diff --git i/UefiPayloadPkg/UefiPayloadPkg.dec w/UefiPayloadPkg/UefiPayloadPkg.dec
 index cd86780366..debeda1eb9 100644
---- a/UefiPayloadPkg/UefiPayloadPkg.dec
-+++ b/UefiPayloadPkg/UefiPayloadPkg.dec
+--- i/UefiPayloadPkg/UefiPayloadPkg.dec
++++ w/UefiPayloadPkg/UefiPayloadPkg.dec
 @@ -20,6 +20,7 @@
  [LibraryClasses]
    PayloadEntryHelperLib|Include/Library/PayloadEntryHelperLib.h
@@ -3012,10 +3910,10 @@ index cd86780366..debeda1eb9 100644
    CbfsLib|Include/Library/CbfsLib.h
    CbfsAssetLib|Include/Library/CbfsAssetLib.h
  
-diff --git a/UefiPayloadPkg/UefiPayloadPkg.dsc b/UefiPayloadPkg/UefiPayloadPkg.dsc
+diff --git i/UefiPayloadPkg/UefiPayloadPkg.dsc w/UefiPayloadPkg/UefiPayloadPkg.dsc
 index 7a028eb129..dd1b43bdcd 100644
---- a/UefiPayloadPkg/UefiPayloadPkg.dsc
-+++ b/UefiPayloadPkg/UefiPayloadPkg.dsc
+--- i/UefiPayloadPkg/UefiPayloadPkg.dsc
++++ w/UefiPayloadPkg/UefiPayloadPkg.dsc
 @@ -339,6 +339,7 @@
    SafeIntLib|MdePkg/Library/BaseSafeIntLib/BaseSafeIntLib.inf
    BmpSupportLib|MdeModulePkg/Library/BaseBmpSupportLib/BaseBmpSupportLib.inf
@@ -3062,10 +3960,10 @@ index 7a028eb129..dd1b43bdcd 100644
    UefiPayloadPkg/CbfsPayloadAssetsDxe/CbfsPayloadAssetsDxe.inf {
      <LibraryClasses>
        NULL|MdeModulePkg/Library/LzmaCustomDecompressLib/LzmaCustomDecompressLib.inf
-diff --git a/UefiPayloadPkg/UefiPayloadPkg.fdf b/UefiPayloadPkg/UefiPayloadPkg.fdf
+diff --git i/UefiPayloadPkg/UefiPayloadPkg.fdf w/UefiPayloadPkg/UefiPayloadPkg.fdf
 index 9c6ad64fdb..a2f7fa65a2 100644
---- a/UefiPayloadPkg/UefiPayloadPkg.fdf
-+++ b/UefiPayloadPkg/UefiPayloadPkg.fdf
+--- i/UefiPayloadPkg/UefiPayloadPkg.fdf
++++ w/UefiPayloadPkg/UefiPayloadPkg.fdf
 @@ -342,6 +342,7 @@ INF UefiPayloadPkg/CbfsPayloadAssetsDxe/CbfsPayloadAssetsDxe.inf
  !endif
  !endif

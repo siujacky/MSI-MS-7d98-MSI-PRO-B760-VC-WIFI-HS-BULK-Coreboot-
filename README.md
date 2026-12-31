@@ -1,6 +1,6 @@
 # Coreboot + EDK2 UEFI Firmware for MSI PRO B760-VC WIFI HS BULK (`MS-7D98` v2.0, DDR5)
 
-Clean-room **coreboot (`26.12`) + EDK2 UEFI Payload (LVGL Graphical Mouse UI + Classic Serial/Text UI)** firmware port for the **MSI PRO B760-VC WIFI HS BULK (`MS-7D98` PCB Rev 2.0, DDR5)** desktop motherboard — featuring **`3.13 s` warm POST**, full OEM Click BIOS 5 hardware feature parity, Dual-GPU Above-4G Resizable BAR, and native **Mystic Light RGB (`1462:7d98`)** control in both BIOS Setup and WebHID.
+Clean-room **coreboot (`26.12`) + EDK2 UEFI Payload (LVGL Graphical Mouse UI + Classic Serial/Text UI)** firmware port for the **MSI PRO B760-VC WIFI HS BULK (`MS-7D98` PCB Rev 2.0, DDR5)** desktop motherboard — featuring **`~3.1 s` warm POST**, **`0` `cbmem` / `dmesg` BIOS errors**, full OEM Click BIOS 5 hardware feature parity, Dual-GPU Above-4G Resizable BAR, integrated **Intel PTT (`fTPM 2.0`)**, dual-DIMM **`spd5118` DDR5 thermal sensors**, and native **Mystic Light USB (`1462:7d98`) + DDR5 DRAM SMBus RGB (`0x70..0x77` G.Skill Trident Z / Trident Z5 / ENE 6K5830)** control with real-time BIOS Setup preview.
 
 > [!CAUTION]
 > **1.8 V SPI Flash Hardware Warning (`Macronix MX25U25635F` / `Winbond W25Q256JWFQ`):**
@@ -32,17 +32,17 @@ All 10 hardware configuration pages appear **directly under `System Configuratio
 
 | `System Configuration` Page | Key Features |
 |---|---|
-| **`Board Explorer & Memory-Z`** | Live CPU brand/CPUID/microcode/RAPL PL1/PL2, Dual-Channel DDR5 summary + per-DIMM `DIMMA1/A2/B1/B2` SPD readout, live PCIe link speed/width on `PCI_E1`, `M2_1`, `M2_2`, `PCI_E2..5`, `2.5GbE`, `M2_3` Wi-Fi, HDA Audio, VMD, and `SATA5..8` |
+| **`Board Explorer & Memory-Z`** | Live CPU brand/CPUID/microcode/RAPL PL1/PL2, Dual-Channel DDR5 summary + per-DIMM `DIMMA1/A2/B1/B2` SPD readout, **live SMBus DRAM RGB module detection (`0x70..0x77`)**, live PCIe link speed/width on `PCI_E1`, `M2_1`, `M2_2`, `PCI_E2..5`, `2.5GbE`, `M2_3` Wi-Fi, HDA Audio, TPM (`PTT 2.0` / `dTPM 2.0`), ReBAR cap, VMD, and `SATA5..8` |
 | **`Hardware Monitor`** | Live CPU DTS & PECI temperatures + TjMax, System/VRM/PCH/Aux sensors, calibrated `Vcore` / `VCCSA` / `DRAM VDD` / `+12V` / `+5V` / `+3.3V` rails, live RPM & PWM % across `CPU_FAN1`, `PUMP_FAN1`, `SYS_FAN1..5`, preset & custom 4-point Smart Fan IV curves |
-| **`Performance`** | `CPU Cooler Tuning` (`Boxed 65W`, `Tower Air 253W`, `Water 4095W`, `Custom PL1/PL2`), **`CPU Lite Load`** (Modes `1–18` + Custom AC/DC mOhm Loadline), `IA CEP`, `UVP`, Core/E-Core VF voltage offset (`-150..+50 mV`), `Active P/E-Cores`, `Turbo`, `EIST/HWP`, `C-States`, `TCC` limit (`70–100 C`), `PCI_E1` Gen5 trial with automatic Gen4 fallback, `PCIe ASPM` |
+| **`Performance`** | `CPU Cooler Tuning` (`Boxed 65W`, `Tower Air 253W`, `Water 4095W`, `Custom PL1/PL2`), **`CPU Lite Load`** (Modes `1–18` + Custom AC/DC mOhm Loadline), `IA CEP`, `UVP`, Core/E-Core VF voltage offset (`-150..+50 mV`), `Active P/E-Cores`, `Turbo`, `Energy Efficient Turbo`, `EIST/HWP`, `C-States`, `TCC` limit (`70–100 C`), **runtime `PCIe Resizable BAR` (`Auto 32G` / `16G` / `8G` / `Disabled`)**, `PCI_E1` Gen5 trial with automatic Gen4 fallback, per-slot `PCI_E3` / `M2_1` / `M2_2` Gen1..Gen4 speed caps, `PCIe ASPM` |
 | **`Memory`** | XMP 3.0 Profile 1/2, **9 `"Memory Try It!"` DDR5 presets** (`DDR5-4800` .. `DDR5-6400`), custom primary & secondary sub-timings (`tCL`, `tRCD/tRP`, `tRAS`, `tRFCpb/2/4`, `tREFI`, `tCWL`, `tFAW`, `tRRD_L/S`, `tWTR_L/S`, `tRTP`, `tWR`), `VDD`/`VDDQ`/`VPP` voltage tuning, 2-boot CMOS watchdog recovery to safe DDR5-3600 |
-| **`Devices & LEDs`** | Onboard `RTL8125` 2.5GbE toggle + opt-in UEFI IPv4/IPv6 PXE & HTTP Boot (always-ready `iPXE` included), 4-mode `RTL8852CE` Wi-Fi/Bluetooth control, HDA Audio, SATA & Hot-Plug, opt-in `Intel VMD RAID (00:0e.0)`, `JFP1` Power LED behavior, `EZ Debug LEDs`, POST beep |
-| **`Mystic Light RGB`** | Zero-flash-wear **live LED preview while editing** (`1462:7d98`), Master On/Off (`01 B0`/`01 BB`), `Sync All` / `Independent Per-Header` (`JRGB1`, `JARGB_V2_1`, `JARGB_V2_2`) / `Passthrough (WebHID / OpenRGB)`, 7 effects, speed, brightness, 8 presets + Custom `0–255` R/G/B, `1–240` ARGB LED counts |
+| **`Devices & LEDs`** | Onboard `RTL8125` 2.5GbE toggle + opt-in UEFI IPv4/IPv6 PXE & HTTP Boot (always-ready `iPXE` included), 4-mode `RTL8852CE` Wi-Fi/Bluetooth control, HDA Audio, SATA, Hot-Plug & `SATA ALPM`, opt-in `Intel VMD RAID (00:0e.0)`, `JFP1` Power LED behavior, `EZ Debug LEDs`, POST beep |
+| **`Mystic Light RGB`** | Zero-flash-wear **live LED preview while editing** across **both onboard Mystic Light (`1462:7d98`) and SMBus DDR5/DDR4 RGB RAM (`0x70..0x77` G.Skill Trident Z / Trident Z5 / ENE 6K5830)**: Master On/Off (`01 B0`/`01 BB`), `Sync All` / `Independent Per-Header` (`JRGB1`, `JARGB_V2_1`, `JARGB_V2_2`) / **`DRAM RGB Lighting Control`** (`Sync with Mystic Light` / `Independent DRAM RGB` / `OS Controlled` for G.Skill & OpenRGB), Rainbow Flow, Chase Fade, Rainbow Chase, Static, Breathing, Color Cycle, Flashing, Off, speed, brightness, 8 presets + Custom `0–255` R/G/B, `1–240` ARGB LED counts |
 | **`Power`** | AC Power Loss (`Power Off`, `Power On`, `Last State` via `NCT6687D`), `ErP Ready` (`< 0.5 W` S4/S5), USB Standby Power, Wake-on-LAN/PCIe, Wake-on-USB, scheduled RTC Alarm wake |
-| **`Platform`** | `BIOS Setup Interface Style` (`LVGL Graphical Mouse UI` with auto serial fallback or `Classic Fast Text UI`), `Serial Console (JCOM1) Mode` (`Auto` / `Always` / `Disabled`), `Boot Menu Prompt Timeout` (`0–10 s`, default `1 s`), CSME state, 8254 timer, Intel VT-d |
+| **`Platform`** | `BIOS Setup Interface Style` (`LVGL Graphical Mouse UI` with auto serial fallback or `Classic Fast Text UI`), `Serial Console (JCOM1) Mode` (`Auto` / `Always` / `Disabled`), `Boot Menu Prompt Timeout` (`0–10 s`, default `1 s`), `Bootup NumLock State`, `PCH TCO Hardware Watchdog`, CSME state, 8254 timer, Intel VT-d |
 | **`Integrated Graphics`** | Automatic `-F`/`-KF` iGPU-absent guard, iGPU enable/disable, DVMT Pre-Allocated memory, Aperture size |
-| **`Security`** | Intel TME (Total Memory Encryption), `SPI BIOS Write Lock` (default unlocked `BLE=0` for in-Linux `flashrom`), `JCI1` Chassis Intrusion sensor & latch reset |
-| **`Graphical UI & Boot Splash`** | LVGL display scale (`Auto`, `1x`, `1.5x`, `2x`), Boot Splash logo enable/custom image |
+| **`Security`** | **`Trusted Computing (TPM 2.0)`** (`Intel PTT` integrated CSME fTPM 2.0 default, `Discrete TPM 2.0` on `JTPM1`, or `Disabled`), `Intel Virtualization (VMX / VT-x)`, Intel TME, `SPI BIOS Write Lock` (`BLE=0` default for in-Linux `flashrom`), **`SMBus DDR5 SPD Write Lockdown`** (default unlocked for dual-DIMM Linux `spd5118` thermal sensors & G.Skill / OpenRGB SMBus lighting), `JCI1` Chassis Intrusion sensor & latch reset |
+| **`Graphical UI & Boot Splash`** | LVGL display scale (`Auto`, `1x`, `1.5x`, `2x`), x64 `IA32_PAT` Write-Combining GOP framebuffer acceleration, Boot Splash logo enable/custom image |
 
 ---
 
@@ -50,7 +50,7 @@ All 10 hardware configuration pages appear **directly under `System Configuratio
 
 This repository contains **zero proprietary vendor binaries** and **zero board-specific SPI dumps**. All required vendor blobs (`descriptor.bin`, `me.bin`, `hsphy_gen5.bin`, `vbt.bin`, `RtkUndiDxe.efi`) are extracted deterministically from MSI's official public `7D98vC7.zip` (`E7D98IMS.C70`) archive and verified by SHA-256.
 
-### 1. Run Standalone Firmware Unit Tests (`79` Assertions)
+### 1. Run Standalone Firmware Unit Tests (`85` Assertions)
 
 ```bash
 bash tests/run_unit_tests.sh
@@ -115,7 +115,7 @@ All generic bugfixes, the dual-variant `mb/msi/ms7d98` DDR5 port, live `board-st
 - **Coreboot (`review.coreboot.org`):** [`CB:98716`](https://review.coreboot.org/c/coreboot/+/98716), [`CB:98717`](https://review.coreboot.org/c/coreboot/+/98717), [`CB:98718`](https://review.coreboot.org/c/coreboot/+/98718), [`CB:98719`](https://review.coreboot.org/c/coreboot/+/98719), [`CB:98720`](https://review.coreboot.org/c/coreboot/+/98720), [`CB:98722`](https://review.coreboot.org/c/coreboot/+/98722) (`mb/msi/ms7d98` DDR5 variant), [`CB:98723`](https://review.coreboot.org/c/coreboot/+/98723) (DDR5 memory tuning, Gen5 guard, & CFR)
 - **Coreboot `board-status`:** [`CB:98724`](https://review.coreboot.org/c/board-status/+/98724) (`msi/ms7d98/26.12-202-ga080674e1f/2026-12-31T09_42_29Z`)
 - **Flashrom (`review.coreboot.org`):** [`CB:98721`](https://review.coreboot.org/c/flashrom/+/98721) (`chipset_enable: Mark Intel B760 as tested (DEP)`)
-- **MrChromebox `edk2` & `LvglPkg`:** [`edk2#53`](https://github.com/MrChromebox/edk2/pull/53) (GOP WC MTRR), [`edk2#54`](https://github.com/MrChromebox/edk2/pull/54) (Flattened CFR category sub-forms), [`edk2#55`](https://github.com/MrChromebox/edk2/pull/55) (Auto-detect RS-232 serial console), [`LvglPkg#1`](https://github.com/MrChromebox/LvglPkg/pull/1) (Option-ROM dGPU Depex)
+- **MrChromebox `edk2` & `LvglPkg`:** [`edk2#53`](https://github.com/MrChromebox/edk2/pull/53) (x64 PAT + `CpuPageTableLib` GOP Write-Combining), [`edk2#54`](https://github.com/MrChromebox/edk2/pull/54) (Flattened CFR category sub-forms), [`edk2#55`](https://github.com/MrChromebox/edk2/pull/55) (Auto-detect RS-232 serial console), [`LvglPkg#1`](https://github.com/MrChromebox/LvglPkg/pull/1) (Option-ROM dGPU Depex)
 - **OpenRGB:** [`siujacky/OpenRGB:msi-185-master-led-switch`](https://gitlab.com/siujacky/OpenRGB/-/tree/msi-185-master-led-switch)
 
 Full details and exported patches are in [`upstream-coreboot/UPSTREAM_CONTRIBUTION_GUIDE.md`](upstream-coreboot/UPSTREAM_CONTRIBUTION_GUIDE.md).

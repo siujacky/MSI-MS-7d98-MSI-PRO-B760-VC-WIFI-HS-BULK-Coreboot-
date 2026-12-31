@@ -423,10 +423,10 @@ def main():
 
             if spec["rebar"]:
                 check(
-                    f"[{args.profile}] Safe Bridge-Only Above-4G ReBAR enabled (34-bit = 16 GiB)",
+                    f"[{args.profile}] Safe Bridge-Only Above-4G ReBAR enabled (34/35-bit = 16-32 GiB)",
                     cfg.get("CONFIG_MS7D98_BRIDGE_ONLY_ABOVE_4G") == "y"
                     and cfg.get("CONFIG_PCIEXP_SUPPORT_RESIZABLE_BARS") == "y"
-                    and cfg.get("CONFIG_PCIEXP_DEFAULT_MAX_RESIZABLE_BAR_BITS") == "34",
+                    and cfg.get("CONFIG_PCIEXP_DEFAULT_MAX_RESIZABLE_BAR_BITS") in ("34", "35"),
                 )
             else:
                 check(f"[{args.profile}] Pre-OS GPU BARs clamped <4G", "CONFIG_PCIEXP_SUPPORT_RESIZABLE_BARS" not in cfg and "CONFIG_MS7D98_BRIDGE_ONLY_ABOVE_4G" not in cfg)

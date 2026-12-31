@@ -41,6 +41,12 @@ static const struct mb_cfg ddr5_mem_config = {
  *   Channel 0 (DIMMA1/DIMMA2): 0x50 / 0x51 (live populated A2 at 0x51)
  *   Channel 1 (DIMMB1/DIMMB2): 0x52 / 0x53 (live populated B2 at 0x53)
  */
+bool mainboard_dimm_slot_exists(uint8_t ctrlr, uint8_t channel, uint8_t dimm);
+bool mainboard_dimm_slot_exists(uint8_t ctrlr, uint8_t channel, uint8_t dimm)
+{
+	return ctrlr < 2 && channel == 0 && dimm < 2;
+}
+
 static const struct mem_spd spd_info = {
 	.topo = MEM_TOPO_DIMM_MODULE,
 	.smbus = {
@@ -109,6 +115,17 @@ static void reset_onboard_pcie_devices(FSP_M_CONFIG *m_cfg)
 static void apply_premem_cpu_and_vr_options(FSP_M_CONFIG *m_cfg)
 {
 	const bool in_recovery = mem_recovery_level() != MEM_LEVEL_USER;
+
+	/* Intel VMX (VT-x) hardware virtualization */
+	m_cfg->VmxEnable = get_uint_option("cpu_vmx", 1) ? 1 : 0;
+
+	/*
+	 * DDR5 SPD5118 hubs require SMBus page-select writes to MR11 (0x0B) on
+	 * 0x50..0x53 for Linux spd5118 hwmon DIMM temperature sensors to bind
+	 * (non-volatile SPD EEPROM blocks remain write-protected inside SPD5118).
+	 * Match stock MSI E7D98IMS.C70 default (0) unless locked in Security Setup.
+	 */
+	m_cfg->SmbusSpdWriteDisable = get_uint_option("spd_write_disable", 0) ? 1 : 0;
 
 	if (!get_uint_option("cpu_cstates", 1))
 		m_cfg->EnableC6Dram = 0;
@@ -217,6 +234,14 @@ void mainboard_memory_init_params(FSPM_UPD *mupd)
 	if (peg_failed) {
 		printk(BIOS_WARNING, "PEG: last boot with Gen5 didn't finish\n");
 		mem_recovery_forgive();
+	}
+
+	/* Optional M2_1 (CPU 00:06.0, CpuPcieRpPcieSpeed[0]) max link speed override */
+	const uint8_t m2_1_speed =
+		ms7d98_clamp_pcie_gen_speed(get_uint_option("m2_1_speed", 0));
+	if (m2_1_speed > 0) {
+		mupd->FspmConfig.CpuPcieRpPcieSpeed[0] = m2_1_speed;
+		printk(BIOS_INFO, "PCIE: Capping M2_1 CPU NVMe slot at Gen%u\n", m2_1_speed);
 	}
 
 	memcfg_init(mupd, &ddr5_mem_config, &spd_info, false);

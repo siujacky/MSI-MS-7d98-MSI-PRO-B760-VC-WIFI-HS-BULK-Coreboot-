@@ -9,7 +9,9 @@
 #include <device/pci.h>
 #include <device/pci_def.h>
 #include <device/pci_ops.h>
+#include <drivers/crb/tpm.h>
 #include <intelblocks/msr.h>
+#include <option.h>
 #include <soc/pci_devs.h>
 #include <stdio.h>
 #include <string.h>
@@ -452,10 +454,18 @@ void ms7d98_explorer_onboard_cb(struct sm_object *new)
 
 	const bool hda = is_devfn_enabled(PCH_DEVFN_HDA);
 	const bool vmd = is_devfn_enabled(SA_DEVFN_VMD);
+	const unsigned int rebar_bits = pci_max_resizable_bar_bits(NULL);
+	const char *rebar_str = (rebar_bits >= 35U) ? "32G" :
+				(rebar_bits == 34U) ? "16G" :
+				(rebar_bits == 33U) ? "8G" : "Off";
+	const char *tpm_str = crb_tpm_is_active() ? "PTT 2.0" :
+		(read32p(CONFIG_TPM_TIS_BASE_ADDRESS + 0x0f00U) != 0xffffffffU) ?
+		"dTPM 2.0" : "Off";
 
 	snprintf(buf, sizeof(buf),
-		 "Onboard I/O: 2.5GbE %s | M2_3 %s | Audio %s | VMD %s",
-		 lan, wifi, hda ? "On" : "Off", vmd ? "RAID On" : "Off (AHCI/NVMe)");
+		 "Onboard: 2.5GbE %s | M2_3 %s | Audio %s | TPM %s | ReBAR %s | VMD %s",
+		 lan, wifi, hda ? "On" : "Off", tpm_str, rebar_str,
+		 vmd ? "RAID" : "Off");
 	new->sm_comment.ui_name = buf;
 }
 
