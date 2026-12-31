@@ -1,5 +1,5 @@
-From 35606b570cc2a25b3f0b691c4ce34227b8948db7 Mon Sep 17 00:00:00 2001
-From: Jacky Siu <siujacky@gmail.com>
+From 053260f6acf689b2a758fab1fe0a8759b4497613 Mon Sep 17 00:00:00 2001
+From: Jacky Siu <jacky@jacky.us>
 Date: Wed, 30 Dec 2026 23:13:30 -0800
 Subject: [PATCH] soc/intel/alderlake: Map PWROK reset on PCH-S GPP
 
@@ -15,7 +15,7 @@ gpio_pad_reset_config_override errors in cbmem -1 and 282/282 pinctrl
 pad parity in Linux.
 
 Change-Id: Icdd1c72d4ca5c410fd8b3a3772905ff38471fbe5
-Signed-off-by: Jacky Siu <siujacky@gmail.com>
+Signed-off-by: Jacky Siu <jacky@jacky.us>
 ---
  src/soc/intel/alderlake/gpio_pch_s.c | 1 +
  1 file changed, 1 insertion(+)

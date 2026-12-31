@@ -1,5 +1,5 @@
-From 26b72f7792a2f15f84c8a5bbb66de77c357d7040 Mon Sep 17 00:00:00 2001
-From: Jacky Siu <siujacky@gmail.com>
+From bf06646557f78a63372c8ce51a3f5eac5a3b119e Mon Sep 17 00:00:00 2001
+From: Jacky Siu <jacky@jacky.us>
 Date: Wed, 30 Dec 2026 23:13:30 -0800
 Subject: [PATCH] drivers/uart: Skip 8250 TX when RS-232 is idle
 
@@ -19,7 +19,7 @@ cbmem -t POST drops from 15.78 s to 3.13 s (5.04x faster) with all
 2,183 log lines preserved in cbmem -1.
 
 Change-Id: Iddb5f00ddc6126aa4f44f8ba731319dc49568f43
-Signed-off-by: Jacky Siu <siujacky@gmail.com>
+Signed-off-by: Jacky Siu <jacky@jacky.us>
 ---
  src/drivers/uart/Kconfig      | 15 ++++++++++
  src/drivers/uart/uart8250io.c | 53 +++++++++++++++++++++++++++++++++--

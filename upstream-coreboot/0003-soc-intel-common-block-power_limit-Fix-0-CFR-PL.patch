@@ -1,5 +1,5 @@
-From 5bea7092b98028b70812b759f480875c42395e98 Mon Sep 17 00:00:00 2001
-From: Jacky Siu <siujacky@gmail.com>
+From 086a430537f0dac2941abf45a3a58b6ac3eb7a25 Mon Sep 17 00:00:00 2001
+From: Jacky Siu <jacky@jacky.us>
 Date: Wed, 30 Dec 2026 23:13:56 -0800
 Subject: [PATCH] soc/intel/common/block/power_limit: Fix 0 CFR PL
 
@@ -17,7 +17,7 @@ TEST=Boot MSI PRO B760-VC WIFI (MS-7D98) with i7-14700KF and verify
 MSR_PKG_POWER_LIMIT reports PL1 = 65 W and PL2 = 219 W in Linux RAPL.
 
 Change-Id: I7f46a4461a49e486dbe44d03c31f3a78b990c1fa
-Signed-off-by: Jacky Siu <siujacky@gmail.com>
+Signed-off-by: Jacky Siu <jacky@jacky.us>
 ---
  src/soc/intel/common/block/power_limit/power_limit.c | 10 ++++++++--
  1 file changed, 8 insertions(+), 2 deletions(-)

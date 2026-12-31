@@ -1,5 +1,5 @@
-From 998a4687588af77e05df7f430c0ca53d65bb23e2 Mon Sep 17 00:00:00 2001
-From: Jacky Siu <siujacky@gmail.com>
+From 89ce9d9cfdb5349ae4ba57b629c5db93a77fd624 Mon Sep 17 00:00:00 2001
+From: Jacky Siu <jacky@jacky.us>
 Date: Wed, 30 Dec 2026 23:13:30 -0800
 Subject: [PATCH] soc/intel/alderlake: Guard panel poll on -F CPUs
 
@@ -18,7 +18,7 @@ and confirm the spurious "Panel power cycle is still active" error is
 gone in cbmem -1.
 
 Change-Id: Ib30b9596d0822187c4186cae15b5cd42c13eadfc
-Signed-off-by: Jacky Siu <siujacky@gmail.com>
+Signed-off-by: Jacky Siu <jacky@jacky.us>
 ---
  src/soc/intel/alderlake/fsp_params.c | 8 +++++++-
  1 file changed, 7 insertions(+), 1 deletion(-)

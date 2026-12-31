@@ -1,0 +1,32 @@
+From acc0700fd8bf57291d7d428f35e81d97c8bc2bc1 Mon Sep 17 00:00:00 2001
+From: Jacky Siu <jacky@jacky.us>
+Date: Wed, 30 Dec 2026 23:26:15 -0800
+Subject: [PATCH] chipset_enable: Mark Intel B760 as tested (DEP)
+
+Tested internal SPI probe, read, erase, write, and verify on an MSI PRO
+B760-VC WIFI HS BULK (MS-7D98 v2.0, Intel B760 PCH 8086:7a06) with an
+onboard 32 MiB Macronix MX25U25635F (1.8 V) flash chip across multiple
+full BIOS region (--ifd -i bios) updates under Linux.
+
+Change-Id: I79779d591cf94a654a7c43c3f6e60cfc1b7df62a
+Signed-off-by: Jacky Siu <jacky@jacky.us>
+---
+ chipset_enable.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/chipset_enable.c b/chipset_enable.c
+index a304a1a..4ce481d 100644
+--- a/chipset_enable.c
++++ b/chipset_enable.c
+@@ -2284,7 +2284,7 @@ const struct penable chipset_enables[] = {
+ 	{0x8086, 0x7a8a, B_S,    NT,  "Intel", "W790",				enable_flash_pch700},
+ 	{0x8086, 0x7a04, B_S,    DEP, "Intel", "Z790",				enable_flash_pch700},
+ 	{0x8086, 0x7a05, B_S,    NT,  "Intel", "H770",				enable_flash_pch700},
+-	{0x8086, 0x7a06, B_S,    NT,  "Intel", "B760",				enable_flash_pch700},
++	{0x8086, 0x7a06, B_S,    DEP, "Intel", "B760",				enable_flash_pch700},
+ 	{0x8086, 0x7a0c, B_S,    NT,  "Intel", "HM770",				enable_flash_pch700},
+ 	{0x8086, 0x7a0d, B_S,    NT,  "Intel", "WM790",				enable_flash_pch700},
+ 	{0x8086, 0x7a14, B_S,    NT,  "Intel", "C262",				enable_flash_pch700},
+-- 
+2.56.1
+

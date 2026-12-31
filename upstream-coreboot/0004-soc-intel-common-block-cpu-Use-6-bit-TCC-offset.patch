@@ -1,5 +1,5 @@
-From a53bd1c37e650a587d2a2110f67062941b5c1664 Mon Sep 17 00:00:00 2001
-From: Jacky Siu <siujacky@gmail.com>
+From a727155f4ce16e44f4a4264e1037c9cd56c76a51 Mon Sep 17 00:00:00 2001
+From: Jacky Siu <jacky@jacky.us>
 Date: Wed, 30 Dec 2026 23:13:30 -0800
 Subject: [PATCH] soc/intel/common/block/cpu: Use 6-bit TCC offset
 
@@ -14,7 +14,7 @@ TEST=Configure TCC offset = 20 C (80 C target) on i7-14700KF and verify
 MSR 0x1a2[29:24] == 20 in Linux.
 
 Change-Id: I4abd88881a689762db9aa77dd71a37530fc3ba4e
-Signed-off-by: Jacky Siu <siujacky@gmail.com>
+Signed-off-by: Jacky Siu <jacky@jacky.us>
 ---
  src/soc/intel/common/block/cpu/cpulib.c | 4 ++--
  1 file changed, 2 insertions(+), 2 deletions(-)

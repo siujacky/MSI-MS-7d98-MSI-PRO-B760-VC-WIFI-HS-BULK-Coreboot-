@@ -68,18 +68,12 @@ Coreboot uses **Gerrit (`https://review.coreboot.org`)** rather than GitHub Pull
 
 ---
 
-## 4. Four Additional High-Goodwill Ecosystem Contributions
+## 4. Ecosystem Goodwill Contributions & Live Upstream PRs
 
-1. **`flashrom.org` (`Intel B760` + `Macronix MX25U25635F` `TESTED` Status):**
-   - `flashrom v1.8.0` currently prints `Found chipset "Intel B760" ... marked as untested` and `Found Macronix flash chip "MX25U25635F" ... UNTESTED`.
-   - We verified dozens of internal SPI read/erase/write/verify cycles on live B760 + `MX25U25635F` hardware. Emailing the verbose `sudo flashrom -p internal --ifd -i bios -r /tmp/read.rom -V` log to `flashrom@flashrom.org` (or submitting a 2-line patch flipping `B760` and `MX25U25635F` to `OK` / `TEST_OK_PRW`) helps every B760 Linux user.
-2. **`coreboot/board-status` (`util/board_status`):**
-   - Submit live `cbmem -1`, `cbmem -t` (`3.13 s` POST!), and `config.txt` via `util/board_status/board_status.sh` once the DDR5 variant lands on Gerrit.
-3. **MrChromebox `edk2` (`UefiPayloadPkg`) & `LvglPkg` (`patches/edk2/`):**
-   - Upstream PRs worth opening against `https://github.com/MrChromebox/edk2`:
-     - Deferring `CFR_OPTFLAG_LOCK_AT_BOOT` variable locking to `ReadyToBoot` in `CfrSetupMenuDxe` (fixes inability to edit lock-at-boot CFR options inside BIOS Setup).
-     - `PlatformEnableGopWriteCombining()` WC MTRR setup for discrete GPU framebuffers (`> 2 GiB`).
-     - Flattening `CfrSetupMenuDxe` top-level category sub-forms directly into `DeviceManagerUiLib` (`System Configuration`).
-     - `IsSerialConsoleActive()` RS-232 peer detection + automatic `LvglDisplayEngineDxe` -> text UI fallback when serial `ConOut` is active.
-4. **OpenRGB (`msi-mystic-light` 185-Byte Controller Driver):**
-   - Share [`docs/MYSTIC_LIGHT_PROTOCOL.md`](../docs/MYSTIC_LIGHT_PROTOCOL.md) documenting the 64-byte Interrupt Report `0x01` **`01 B0` handshake + `01 BB 00 00 00 00 01` master LED enable command** on `1462:7d98` — without this command, OpenRGB users whose boards lost AC power see dark LEDs even when Feature Report `0x52` writes succeed!
+1. **`flashrom.org` (`review.coreboot.org/flashrom.git`) — Ready Patch Included:**
+   - [`../upstream-flashrom/0001-chipset_enable-Mark-Intel-B760-as-tested-DEP.patch`](../upstream-flashrom/0001-chipset_enable-Mark-Intel-B760-as-tested-DEP.patch): Marks Intel B760 PCH (`8086:7a06`) as `DEP` (tested, matching Intel Z790) with Gerrit `Change-Id:` and `Signed-off-by: Jacky Siu <jacky@jacky.us>`.
+2. **MrChromebox `edk2` & `LvglPkg` — Live Upstream Pull Requests Opened:**
+   - **`MrChromebox/edk2` PR #53:** [`https://github.com/MrChromebox/edk2/pull/53`](https://github.com/MrChromebox/edk2/pull/53) (`UefiPayloadPkg/PlatformBootManagerLib: Enable WC MTRR on GOP framebuffer`)
+   - **`MrChromebox/LvglPkg` PR #1:** [`https://github.com/MrChromebox/LvglPkg/pull/1`](https://github.com/MrChromebox/LvglPkg/pull/1) (`LvglDisplayEngineDxe: Drop GOP from Depex for Option-ROM dGPUs`)
+3. **OpenRGB (`gitlab.com/CalcProgrammer1/OpenRGB`) — Ready Patch Included:**
+   - [`../upstream-openrgb/0001-MSIMotherboard185Controller-Enable-Report-0x01-maste.patch`](../upstream-openrgb/0001-MSIMotherboard185Controller-Enable-Report-0x01-maste.patch) & [`docs/MYSTIC_LIGHT_PROTOCOL.md`](../docs/MYSTIC_LIGHT_PROTOCOL.md): Queries Report `0x01` `0xBA` and enables `0xBB` (`byte[6] = 0x01`) on first `Update()` so `1462:7D98` headers light up reliably after AC power loss.

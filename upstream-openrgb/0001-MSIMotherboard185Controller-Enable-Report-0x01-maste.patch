@@ -1,0 +1,132 @@
+From 5e2e32531e9437e0dcf552437462c51c75508c22 Mon Sep 17 00:00:00 2001
+From: Jacky Siu <jacky@jacky.us>
+Date: Wed, 30 Dec 2026 23:34:01 -0800
+Subject: [PATCH] MSIMotherboard185Controller: Enable Report 0x01 master LED
+ switch on update
+
+On newer 600/700-series MSI 185-byte Mystic Light motherboards (such as
+MS-7D98 / 1462:7D98), the MCU implements a master LED output gate on
+64-byte Interrupt Report 0x01 (0xBA = query state in byte[6], 0xBB = set
+state in byte[6], acknowledged by 0x01 0x5A). After complete AC power
+loss, under coreboot/custom firmware, or if LED output was turned off in
+BIOS or MSI Center, byte[6] is 0x00 and all RGB/ARGB headers remain dark
+even though 185-byte Feature Report 0x52 writes succeed.
+
+Query 0x01 0xBA once on the first Update() call using hid_read_timeout()
+(250 ms) so older controllers without 0xBA never block, and send 0x01
+0xBB (byte[6] = 0x01) only when the controller responds with 0x01 0x5A
+and reports byte[6] == 0x00. Also note PRO B760-VC WIFI alongside PRO
+B760-P WIFI DDR4 under PID 0x7D98.
+
+Signed-off-by: Jacky Siu <jacky@jacky.us>
+---
+ .../MSIMotherboard185Controller.cpp           | 51 ++++++++++++++++++-
+ .../MSIMotherboard185Controller.h             |  2 +
+ 2 files changed, 52 insertions(+), 1 deletion(-)
+
+diff --git a/Controllers/MSIMotherboardController/MSIMotherboard185Controller/MSIMotherboard185Controller.cpp b/Controllers/MSIMotherboardController/MSIMotherboard185Controller/MSIMotherboard185Controller.cpp
+index 92cd06e..98ff44a 100644
+--- a/Controllers/MSIMotherboardController/MSIMotherboard185Controller/MSIMotherboard185Controller.cpp
++++ b/Controllers/MSIMotherboardController/MSIMotherboard185Controller/MSIMotherboard185Controller.cpp
+@@ -338,7 +338,7 @@ static const mystic_light_185_config board_configs[] =
+     { 0x7D93, 6,  0,  0, 1, &zones_set2,  MSIMotherboard185Controller::DIRECT_MODE_PER_LED,     0 },    // Z790 GAMING PRO WIFI
+     { 0x7D96, 0,  0,  0, 2, &zones_set13, MSIMotherboard185Controller::DIRECT_MODE_PER_LED,     0 },    // MAG B760 TOMAHAWK WIFI DDR5
+     { 0x7D97, 6,  0,  0, 2, &zones_set11, MSIMotherboard185Controller::DIRECT_MODE_PER_LED,     0 },    // MAG B660 MORTAR MAX WIFI DDR4
+-    { 0x7D98, 0,  0,  0, 1, &zones_set11, MSIMotherboard185Controller::DIRECT_MODE_PER_LED,     0 },    // PRO B760-P WIFI DDR4
++    { 0x7D98, 0,  0,  0, 1, &zones_set11, MSIMotherboard185Controller::DIRECT_MODE_PER_LED,     0 },    // PRO B760-P WIFI DDR4 / PRO B760-VC WIFI
+     { 0x7D99, 6,  0,  0, 1, &zones_set11, MSIMotherboard185Controller::DIRECT_MODE_PER_LED,     0 },    // PRO B760M-A WIFI DDR4
+     { 0x7E01, 0,  0,  0, 1, &zones_set11, MSIMotherboard185Controller::DIRECT_MODE_PER_LED,     0 },    // MAG B760M MORTAR MAX
+     { 0x7E03, 6,  0,  0, 0, &zones_set6,  MSIMotherboard185Controller::DIRECT_MODE_PER_LED,     0 },    // MPG Z790I EDGE WIFI
+@@ -600,6 +600,7 @@ MSIMotherboard185Controller::MSIMotherboard185Controller(hid_device* handle, con
+     direct_mode             = false;
+     direct_mode_configured  = false;
+     sync_direct_mode        = true;
++    master_led_checked      = false;
+ }
+ 
+ MSIMotherboard185Controller::~MSIMotherboard185Controller()
+@@ -754,6 +755,8 @@ bool MSIMotherboard185Controller::Update
+     bool save
+     )
+ {
++    EnableMasterLedSwitch();
++
+     /*-----------------------------------------------------*\
+     | Send packet to hardware, return true if successful    |
+     \*-----------------------------------------------------*/
+@@ -1148,6 +1151,52 @@ RainbowZoneData *MSIMotherboard185Controller::GetRainbowZoneData
+     }
+ }
+ 
++void MSIMotherboard185Controller::EnableMasterLedSwitch()
++{
++    if(master_led_checked)
++    {
++        return;
++    }
++
++    master_led_checked = true;
++
++    /*-----------------------------------------------------*\
++    | Newer 600/700-series 185-byte controllers (e.g.       |
++    | 1462:7D98) implement a master LED output power switch |
++    | on 64-byte Report 0x01 (0xBA = query, 0xBB = set,     |
++    | byte[6] = 0/1, ACK = 0x01 0x5A). After AC power loss  |
++    | or if disabled in BIOS/MSI Center, byte[6] is 0x00    |
++    | and all headers remain dark even when Feature Report  |
++    | 0x52 updates succeed.                                 |
++    \*-----------------------------------------------------*/
++    unsigned char request[64];
++    unsigned char response[64];
++
++    memset(request, 0x00, sizeof(request));
++    memset(response, 0x00, sizeof(response));
++    request[0x00] = 0x01;
++    request[0x01] = 0xBA;
++
++    if(hid_write(dev, request, sizeof(request)) > 0)
++    {
++        int ret = hid_read_timeout(dev, response, sizeof(response), 250);
++
++        if((ret >= 7) && (response[0x00] == 0x01) && (response[0x01] == 0x5A) && (response[0x06] == 0x00))
++        {
++            memset(request, 0x00, sizeof(request));
++            memset(response, 0x00, sizeof(response));
++            request[0x00] = 0x01;
++            request[0x01] = 0xBB;
++            request[0x06] = 0x01;
++
++            if(hid_write(dev, request, sizeof(request)) > 0)
++            {
++                hid_read_timeout(dev, response, sizeof(response), 250);
++            }
++        }
++    }
++}
++
+ bool MSIMotherboard185Controller::ReadFwVersion()
+ {
+     unsigned char request[64];
+diff --git a/Controllers/MSIMotherboardController/MSIMotherboard185Controller/MSIMotherboard185Controller.h b/Controllers/MSIMotherboardController/MSIMotherboard185Controller/MSIMotherboard185Controller.h
+index 0d5e2bd..dc63300 100644
+--- a/Controllers/MSIMotherboardController/MSIMotherboard185Controller/MSIMotherboard185Controller.h
++++ b/Controllers/MSIMotherboardController/MSIMotherboard185Controller/MSIMotherboard185Controller.h
+@@ -133,6 +133,7 @@ private:
+     bool                            direct_mode;
+     bool                            direct_mode_configured;
+     bool                            sync_direct_mode;
++    bool                            master_led_checked;
+     bool                            no_onboards;
+     bool                            no_jrainbow1;
+     bool                            no_jrainbow2;
+@@ -145,6 +146,7 @@ private:
+     const std::vector<MSI_ZONE>*    supported_zones;
+     DIRECT_MODE                     per_led_mode;
+ 
++    void            EnableMasterLedSwitch();
+     bool            ReadSettings();
+     bool            ReadFwVersion();
+     ZoneData*       GetZoneData
+-- 
+2.56.1
+
