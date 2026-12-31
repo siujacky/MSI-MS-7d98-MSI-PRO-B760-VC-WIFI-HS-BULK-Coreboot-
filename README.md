@@ -108,9 +108,17 @@ Open [`webhid/mystic_light_webhid.html`](webhid/mystic_light_webhid.html) in Chr
 
 ---
 
-## Upstream Coreboot Goodwill Contributions (`review.coreboot.org`)
+## Upstream Coreboot & Ecosystem Contributions (`review.coreboot.org` & GitHub)
 
-Ready-to-submit, `checkpatch.pl`-clean upstream patches and a complete Gerrit / DCO contribution guide (`coreboot`, `flashrom`, MrChromebox `edk2`, and `OpenRGB`) are included in [`upstream-coreboot/UPSTREAM_CONTRIBUTION_GUIDE.md`](upstream-coreboot/UPSTREAM_CONTRIBUTION_GUIDE.md).
+All generic bugfixes, the dual-variant `mb/msi/ms7d98` DDR5 port, live `board-status` (`3.10 s` POST), `flashrom` B760 tested status, generic `MrChromebox/edk2` & `LvglPkg` PRs, and `OpenRGB` Mystic Light fix have been submitted upstream:
+
+- **Coreboot (`review.coreboot.org`):** [`CB:98716`](https://review.coreboot.org/c/coreboot/+/98716), [`CB:98717`](https://review.coreboot.org/c/coreboot/+/98717), [`CB:98718`](https://review.coreboot.org/c/coreboot/+/98718), [`CB:98719`](https://review.coreboot.org/c/coreboot/+/98719), [`CB:98720`](https://review.coreboot.org/c/coreboot/+/98720), [`CB:98722`](https://review.coreboot.org/c/coreboot/+/98722) (`mb/msi/ms7d98` DDR5 variant), [`CB:98723`](https://review.coreboot.org/c/coreboot/+/98723) (DDR5 memory tuning, Gen5 guard, & CFR)
+- **Coreboot `board-status`:** [`CB:98724`](https://review.coreboot.org/c/board-status/+/98724) (`msi/ms7d98/26.12-202-ga080674e1f/2026-12-31T09_42_29Z`)
+- **Flashrom (`review.coreboot.org`):** [`CB:98721`](https://review.coreboot.org/c/flashrom/+/98721) (`chipset_enable: Mark Intel B760 as tested (DEP)`)
+- **MrChromebox `edk2` & `LvglPkg`:** [`edk2#53`](https://github.com/MrChromebox/edk2/pull/53) (GOP WC MTRR), [`edk2#54`](https://github.com/MrChromebox/edk2/pull/54) (Flattened CFR category sub-forms), [`edk2#55`](https://github.com/MrChromebox/edk2/pull/55) (Auto-detect RS-232 serial console), [`LvglPkg#1`](https://github.com/MrChromebox/LvglPkg/pull/1) (Option-ROM dGPU Depex)
+- **OpenRGB:** [`siujacky/OpenRGB:msi-185-master-led-switch`](https://gitlab.com/siujacky/OpenRGB/-/tree/msi-185-master-led-switch)
+
+Full details and exported patches are in [`upstream-coreboot/UPSTREAM_CONTRIBUTION_GUIDE.md`](upstream-coreboot/UPSTREAM_CONTRIBUTION_GUIDE.md).
 
 ---
 

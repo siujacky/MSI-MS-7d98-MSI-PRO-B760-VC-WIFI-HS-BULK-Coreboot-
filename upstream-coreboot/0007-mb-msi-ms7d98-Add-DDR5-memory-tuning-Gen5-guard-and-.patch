@@ -1,0 +1,3247 @@
+From a080674e1f7976c13d8b5bc1b2f3dc10f5179acd Mon Sep 17 00:00:00 2001
+From: Jacky Siu <jacky@jacky.us>
+Date: Thu, 31 Dec 2026 01:33:27 -0800
+Subject: [PATCH 7/7] mb/msi/ms7d98: Add DDR5 memory tuning, Gen5 guard, and
+ CFR setup
+
+Add CMOS-guarded DDR5 memory tuning, opt-in PCI_E1 Gen5 fallback,
+live hardware monitoring, and CFR setup menus for MSI PRO B760-VC
+WIFI while preserving the existing PRO B760-P WIFI DDR4 menu:
+
+- Add a 2-boot CMOS recovery watchdog (0xf0..0xfb) covering XMP
+  profiles, DDR5 frequency/timing/voltage presets, and CPU Lite
+  Load AC/DC VRM loadline tuning, falling back to safe DDR5-3600
+  and DDR5-3200 Gear 4 on incomplete boots.
+- Add opt-in PCIe Gen5 training on PCI_E1 (CPU RP2) with CMOS
+  boot and link-degradation fallback to the vendor-rated Gen4.
+- Expose live NCT6687D-W temperatures, voltages, fan tachometers,
+  Smart Fan IV curve controls, and slot/DIMM inventory via CFR.
+
+TEST=Verified XMP/DDR5 CFR options, Hardware Monitor, Board
+Explorer, and PCI_E1 link checks on MSI PRO B760-VC WIFI HS BULK
+with EDK2 UefiPayloadPkg CfrSetupMenuDxe.
+
+Change-Id: I9dc695a6640da5eb58a4d01107abaf7e1907ef03
+Signed-off-by: Jacky Siu <jacky@jacky.us>
+---
+ src/mainboard/msi/ms7d98/Kconfig              |    1 +
+ src/mainboard/msi/ms7d98/Makefile.mk          |    9 +-
+ src/mainboard/msi/ms7d98/cfr.c                | 1434 +++++++++++++++++
+ src/mainboard/msi/ms7d98/hwmon_explorer.c     |  528 ++++++
+ src/mainboard/msi/ms7d98/hwmon_explorer.h     |   31 +
+ src/mainboard/msi/ms7d98/mem_options.c        |  327 ++++
+ src/mainboard/msi/ms7d98/mem_options.h        |   11 +
+ src/mainboard/msi/ms7d98/mem_recovery.c       |  169 ++
+ src/mainboard/msi/ms7d98/mem_recovery.h       |   40 +
+ src/mainboard/msi/ms7d98/peg_speed.c          |  151 ++
+ src/mainboard/msi/ms7d98/peg_speed.h          |   33 +
+ src/mainboard/msi/ms7d98/ramstage.c           |   87 +-
+ .../msi/ms7d98/romstage_fsp_params.c          |  201 ++-
+ 13 files changed, 2959 insertions(+), 63 deletions(-)
+ create mode 100644 src/mainboard/msi/ms7d98/hwmon_explorer.c
+ create mode 100644 src/mainboard/msi/ms7d98/hwmon_explorer.h
+ create mode 100644 src/mainboard/msi/ms7d98/mem_options.c
+ create mode 100644 src/mainboard/msi/ms7d98/mem_options.h
+ create mode 100644 src/mainboard/msi/ms7d98/mem_recovery.c
+ create mode 100644 src/mainboard/msi/ms7d98/mem_recovery.h
+ create mode 100644 src/mainboard/msi/ms7d98/peg_speed.c
+ create mode 100644 src/mainboard/msi/ms7d98/peg_speed.h
+
+diff --git a/src/mainboard/msi/ms7d98/Kconfig b/src/mainboard/msi/ms7d98/Kconfig
+index 2ed37a5d41..b436475562 100644
+--- a/src/mainboard/msi/ms7d98/Kconfig
++++ b/src/mainboard/msi/ms7d98/Kconfig
+@@ -10,6 +10,7 @@ config BOARD_SPECIFIC_OPTIONS
+ 	select DRIVERS_UART_8250IO
+ 	select HAVE_ACPI_TABLES
+ 	select HAVE_ACPI_RESUME
++	select HAVE_CF9_RESET_PREPARE if BOARD_MSI_PRO_B760_VC_WIFI
+ 	select HAVE_INTEL_PTT
+ 	select INTEL_GMA_HAVE_VBT
+ 	select MEMORY_MAPPED_TPM
+diff --git a/src/mainboard/msi/ms7d98/Makefile.mk b/src/mainboard/msi/ms7d98/Makefile.mk
+index 5c0ef4c38a..517b48a982 100644
+--- a/src/mainboard/msi/ms7d98/Makefile.mk
++++ b/src/mainboard/msi/ms7d98/Makefile.mk
+@@ -6,5 +6,10 @@ ramstage-y += ramstage.c
+ smm-y += smihandler.c
+ ramstage-$(CONFIG_DRIVERS_OPTION_CFR) += cfr.c
+ 
+-smm-$(CONFIG_BOARD_MSI_PRO_B760_VC_WIFI) += die.c
+-all-$(CONFIG_BOARD_MSI_PRO_B760_VC_WIFI) += die.c
++romstage-$(CONFIG_BOARD_MSI_PRO_B760_VC_WIFI) += mem_options.c
++smm-$(CONFIG_BOARD_MSI_PRO_B760_VC_WIFI) += mem_recovery.c peg_speed.c die.c
++all-$(CONFIG_BOARD_MSI_PRO_B760_VC_WIFI) += mem_recovery.c peg_speed.c die.c
++
++ifeq ($(CONFIG_BOARD_MSI_PRO_B760_VC_WIFI),y)
++ramstage-$(CONFIG_DRIVERS_OPTION_CFR) += hwmon_explorer.c
++endif
+diff --git a/src/mainboard/msi/ms7d98/cfr.c b/src/mainboard/msi/ms7d98/cfr.c
+index eddc2aabd0..b57822fcfe 100644
+--- a/src/mainboard/msi/ms7d98/cfr.c
++++ b/src/mainboard/msi/ms7d98/cfr.c
+@@ -3,7 +3,1439 @@
+ #include <boot/coreboot_tables.h>
+ #include <drivers/option/cfr_frontend.h>
+ #include <intelblocks/cfr.h>
++#include <intelblocks/pmclib.h>
++#include <intelblocks/tco.h>
+ #include <soc/cfr.h>
++#include <soc/pm.h>
++#include <soc/smbus.h>
++#if CONFIG(BOARD_MSI_PRO_B760_VC_WIFI)
++#include "hwmon_explorer.h"
++#include "mem_recovery.h"
++#include "oem_features.h"
++#include "peg_speed.h"
++#endif
++
++#if CONFIG(BOARD_MSI_PRO_B760_VC_WIFI)
++
++/* =========================================================================
++ * 1. Board Explorer & Memory-Z (Live Hardware Inventory & Slot Inspector)
++ * ========================================================================= */
++static const struct sm_object exp_cpu = SM_DECLARE_COMMENT({
++	.ui_name	= "CPU Model",
++	.ui_helptext	= "Installed LGA1700 processor brand, CPUID stepping,"
++			  " and microcode patch.",
++}, WITH_CALLBACK(ms7d98_explorer_cpu_cb));
++
++static const struct sm_object exp_power = SM_DECLARE_COMMENT({
++	.ui_name	= "CPU Topology & Limits",
++	.ui_helptext	= "Active logical threads, programmed RAPL PL1/PL2"
++			  " limits, and boot ratio.",
++}, WITH_CALLBACK(ms7d98_explorer_power_cb));
++
++static const struct sm_object exp_mem_total = SM_DECLARE_COMMENT({
++	.ui_name	= "Memory-Z Summary",
++	.ui_helptext	= "Total installed DDR5 capacity, trained speed,"
++			  " channel mode, and VDD.",
++}, WITH_CALLBACK(ms7d98_explorer_mem_summary_cb));
++
++static const struct sm_object exp_dimm_a1 = SM_DECLARE_COMMENT({
++	.ui_name	= "DIMMA1",
++	.ui_helptext	= "Channel 0 DIMM 0 (SMBus 0x50) module details.",
++}, WITH_CALLBACK(ms7d98_explorer_dimm_a1_cb));
++
++static const struct sm_object exp_dimm_a2 = SM_DECLARE_COMMENT({
++	.ui_name	= "DIMMA2",
++	.ui_helptext	= "Channel 0 DIMM 1 (SMBus 0x51, primary Channel A"
++			  " slot) module details.",
++}, WITH_CALLBACK(ms7d98_explorer_dimm_a2_cb));
++
++static const struct sm_object exp_dimm_b1 = SM_DECLARE_COMMENT({
++	.ui_name	= "DIMMB1",
++	.ui_helptext	= "Channel 1 DIMM 0 (SMBus 0x52) module details.",
++}, WITH_CALLBACK(ms7d98_explorer_dimm_b1_cb));
++
++static const struct sm_object exp_dimm_b2 = SM_DECLARE_COMMENT({
++	.ui_name	= "DIMMB2",
++	.ui_helptext	= "Channel 1 DIMM 1 (SMBus 0x53, primary Channel B"
++			  " slot) module details.",
++}, WITH_CALLBACK(ms7d98_explorer_dimm_b2_cb));
++
++static const struct sm_object exp_pcie1 = SM_DECLARE_COMMENT({
++	.ui_name	= "PCI_E1 Slot",
++	.ui_helptext	= "CPU primary x16 PCIe slot (00:01.0) negotiated link"
++			  " speed/width and device.",
++}, WITH_CALLBACK(ms7d98_explorer_pcie1_cb));
++
++static const struct sm_object exp_m2 = SM_DECLARE_COMMENT({
++	.ui_name	= "M.2 NVMe Slots",
++	.ui_helptext	= "M2_1 (CPU 00:06.0 Gen4 x4) and M2_2 (PCH RP25 Gen4 x4) link status.",
++}, WITH_CALLBACK(ms7d98_explorer_m2_nvme_cb));
++
++static const struct sm_object exp_pch_slots = SM_DECLARE_COMMENT({
++	.ui_name	= "PCH Expansion Slots",
++	.ui_helptext	= "PCI_E3 (PCH RP5 Gen4 x4) and PCI_E2/E4/E5 (Gen4 x1)"
++			  " occupancy and link speed.",
++}, WITH_CALLBACK(ms7d98_explorer_pch_slots_cb));
++
++static const struct sm_object exp_onboard = SM_DECLARE_COMMENT({
++	.ui_name	= "Onboard Controllers",
++	.ui_helptext	= "Realtek RTL8125 2.5GbE, M2_3 RTL8852CE Wi-Fi 6E,"
++			  " ALC897 Audio, and VMD status.",
++}, WITH_CALLBACK(ms7d98_explorer_onboard_cb));
++
++static const struct sm_object exp_sata = SM_DECLARE_COMMENT({
++	.ui_name	= "SATA5..SATA8 Ports",
++	.ui_helptext	= "Live AHCI SATA link speed on physical board"
++			  " connectors SATA5..SATA8.",
++}, WITH_CALLBACK(ms7d98_explorer_sata_cb));
++
++static struct sm_obj_form board_explorer = {
++	.ui_name = "Board Explorer & Memory-Z",
++	.obj_list = (const struct sm_object *[]) {
++		&exp_cpu,
++		&exp_power,
++		&exp_mem_total,
++		&exp_dimm_a1,
++		&exp_dimm_a2,
++		&exp_dimm_b1,
++		&exp_dimm_b2,
++		&exp_pcie1,
++		&exp_m2,
++		&exp_pch_slots,
++		&exp_onboard,
++		&exp_sata,
++		NULL
++	},
++};
++
++/* =========================================================================
++ * 2. Hardware Monitor & Smart Fan IV Custom Curve Editor
++ * ========================================================================= */
++static const struct sm_object hwm_cpu_temp = SM_DECLARE_COMMENT({
++	.ui_name	= "CPU Temperature",
++	.ui_helptext	= "Live CPU Package Digital Thermal Sensor (DTS) and"
++			  " NCT6687D PECI reading.",
++}, WITH_CALLBACK(ms7d98_hwmon_cpu_temp_cb));
++
++static const struct sm_object hwm_board_temps = SM_DECLARE_COMMENT({
++	.ui_name	= "Motherboard Temperatures",
++	.ui_helptext	= "Live System, VRM/MOSFET, PCH Chipset, and Board"
++			  " Auxiliary thermistor readings.",
++}, WITH_CALLBACK(ms7d98_hwmon_board_temps_cb));
++
++static const struct sm_object hwm_volt_core = SM_DECLARE_COMMENT({
++	.ui_name	= "Core & DRAM Voltages",
++	.ui_helptext	= "Live CPU Core (Vcore), System Agent (VCCSA), and"
++			  " DDR5 DRAM VDD rails.",
++}, WITH_CALLBACK(ms7d98_hwmon_volt_core_cb));
++
++static const struct sm_object hwm_volt_psu = SM_DECLARE_COMMENT({
++	.ui_name	= "PSU Supply Voltages",
++	.ui_helptext	= "Live ATX +12V, +5V, and +3.3V (VCC) supply rails"
++			  " measured by NCT6687D-W.",
++}, WITH_CALLBACK(ms7d98_hwmon_volt_psu_cb));
++
++static const struct sm_object hwm_fan_cpu = SM_DECLARE_COMMENT({
++	.ui_name	= "CPU & Pump Tachometers",
++	.ui_helptext	= "Live tachometer RPM and PWM duty cycle on CPU_FAN1 and PUMP_FAN1.",
++}, WITH_CALLBACK(ms7d98_hwmon_fan_cpu_pump_cb));
++
++static const struct sm_object hwm_fan_sys13 = SM_DECLARE_COMMENT({
++	.ui_name	= "SYS_FAN1..3 Tachometers",
++	.ui_helptext	= "Live tachometer RPM and PWM duty cycle on SYS_FAN1,"
++			  " SYS_FAN2, and SYS_FAN3.",
++}, WITH_CALLBACK(ms7d98_hwmon_fan_sys1_3_cb));
++
++static const struct sm_object hwm_fan_sys45 = SM_DECLARE_COMMENT({
++	.ui_name	= "SYS_FAN4..5 Tachometers",
++	.ui_helptext	= "Live tachometer RPM and PWM duty cycle on SYS_FAN4 and SYS_FAN5.",
++}, WITH_CALLBACK(ms7d98_hwmon_fan_sys4_5_cb));
++
++static const struct sm_object fan_profile = SM_DECLARE_ENUM({
++	.opt_name	= "fan_profile",
++	.ui_name	= "Hardware Smart Fan IV Profile",
++	.ui_helptext	= "Selects the Nuvoton NCT6687D-W autonomous PWM temperature curve"
++			  " across CPU_FAN1, PUMP_FAN1, and SYS_FAN1..5, or unlocks a"
++			  " user-editable 4-point custom fan curve.",
++	.default_value	= MS7D98_FAN_DEFAULT,
++	.values		= (const struct sm_enum_value[]) {
++		{ "MSI Default Curve (Balanced)", MS7D98_FAN_DEFAULT },
++		{ "Silent Curve", MS7D98_FAN_SILENT },
++		{ "Performance / Cool Curve", MS7D98_FAN_PERFORMANCE },
++		{ "Full Speed (100% PWM)", MS7D98_FAN_FULL_SPEED },
++		{ "Custom 4-Point Smart Fan IV Curve", MS7D98_FAN_CUSTOM },
++		SM_ENUM_VALUE_END
++	},
++});
++
++static const struct sm_object fan_p1_temp = SM_DECLARE_NUMBER({
++	.opt_name	= "fan_p1_temp",
++	.ui_name	= "Custom Point 1 Temperature (C)",
++	.ui_helptext	= "Idle control point temperature (20 - 70 C).",
++	.default_value	= 40,
++	.min		= 20,
++	.max		= 70,
++	.step		= 1,
++}, WITH_DEP_VALUES(&fan_profile, MS7D98_FAN_CUSTOM));
++
++static const struct sm_object fan_p1_pwm = SM_DECLARE_NUMBER({
++	.opt_name	= "fan_p1_pwm",
++	.ui_name	= "Custom Point 1 PWM Duty (%)",
++	.ui_helptext	= "Fan PWM duty at Point 1 (0 - 100%).",
++	.default_value	= 25,
++	.min		= 0,
++	.max		= 100,
++	.step		= 1,
++}, WITH_DEP_VALUES(&fan_profile, MS7D98_FAN_CUSTOM));
++
++static const struct sm_object fan_p2_temp = SM_DECLARE_NUMBER({
++	.opt_name	= "fan_p2_temp",
++	.ui_name	= "Custom Point 2 Temperature (C)",
++	.ui_helptext	= "Light-load control point temperature (30 - 85 C).",
++	.default_value	= 55,
++	.min		= 30,
++	.max		= 85,
++	.step		= 1,
++}, WITH_DEP_VALUES(&fan_profile, MS7D98_FAN_CUSTOM));
++
++static const struct sm_object fan_p2_pwm = SM_DECLARE_NUMBER({
++	.opt_name	= "fan_p2_pwm",
++	.ui_name	= "Custom Point 2 PWM Duty (%)",
++	.ui_helptext	= "Fan PWM duty at Point 2 (10 - 100%).",
++	.default_value	= 45,
++	.min		= 10,
++	.max		= 100,
++	.step		= 1,
++}, WITH_DEP_VALUES(&fan_profile, MS7D98_FAN_CUSTOM));
++
++static const struct sm_object fan_p3_temp = SM_DECLARE_NUMBER({
++	.opt_name	= "fan_p3_temp",
++	.ui_name	= "Custom Point 3 Temperature (C)",
++	.ui_helptext	= "Medium-load control point temperature (40 - 95 C).",
++	.default_value	= 70,
++	.min		= 40,
++	.max		= 95,
++	.step		= 1,
++}, WITH_DEP_VALUES(&fan_profile, MS7D98_FAN_CUSTOM));
++
++static const struct sm_object fan_p3_pwm = SM_DECLARE_NUMBER({
++	.opt_name	= "fan_p3_pwm",
++	.ui_name	= "Custom Point 3 PWM Duty (%)",
++	.ui_helptext	= "Fan PWM duty at Point 3 (20 - 100%).",
++	.default_value	= 70,
++	.min		= 20,
++	.max		= 100,
++	.step		= 1,
++}, WITH_DEP_VALUES(&fan_profile, MS7D98_FAN_CUSTOM));
++
++static const struct sm_object fan_p4_temp = SM_DECLARE_NUMBER({
++	.opt_name	= "fan_p4_temp",
++	.ui_name	= "Custom Point 4 Temperature (C)",
++	.ui_helptext	= "High-load control point temperature (50 - 100 C; >="
++			  " 95 C auto-ramps to 100%).",
++	.default_value	= 85,
++	.min		= 50,
++	.max		= 100,
++	.step		= 1,
++}, WITH_DEP_VALUES(&fan_profile, MS7D98_FAN_CUSTOM));
++
++static const struct sm_object fan_p4_pwm = SM_DECLARE_NUMBER({
++	.opt_name	= "fan_p4_pwm",
++	.ui_name	= "Custom Point 4 PWM Duty (%)",
++	.ui_helptext	= "Fan PWM duty at Point 4 (50 - 100%).",
++	.default_value	= 100,
++	.min		= 50,
++	.max		= 100,
++	.step		= 1,
++}, WITH_DEP_VALUES(&fan_profile, MS7D98_FAN_CUSTOM));
++
++static const struct sm_object pump_custom_pwm = SM_DECLARE_NUMBER({
++	.opt_name	= "pump_custom_pwm",
++	.ui_name	= "PUMP_FAN1 Steady PWM Duty (%)",
++	.ui_helptext	= "Minimum steady PWM duty for AIO/custom-loop pumps"
++			  " on PUMP_FAN1 (40 - 100%).",
++	.default_value	= 100,
++	.min		= 40,
++	.max		= 100,
++	.step		= 5,
++}, WITH_DEP_VALUES(&fan_profile, MS7D98_FAN_CUSTOM));
++
++static const struct sm_object fan_step_time = SM_DECLARE_NUMBER({
++	.opt_name	= "fan_step_time",
++	.ui_name	= "Fan Step-Up / Step-Down Smoothing (1 - 10)",
++	.ui_helptext	= "NCT6687D ramp hysteresis interval (1 = fastest"
++			  " response, 5 = smooth acoustic ramp).",
++	.default_value	= 1,
++	.min		= 1,
++	.max		= 10,
++	.step		= 1,
++});
++
++static struct sm_obj_form hardware_monitor = {
++	.ui_name = "Hardware Monitor",
++	.obj_list = (const struct sm_object *[]) {
++		&hwm_cpu_temp,
++		&hwm_board_temps,
++		&hwm_volt_core,
++		&hwm_volt_psu,
++		&hwm_fan_cpu,
++		&hwm_fan_sys13,
++		&hwm_fan_sys45,
++		&fan_profile,
++		&fan_p1_temp,
++		&fan_p1_pwm,
++		&fan_p2_temp,
++		&fan_p2_pwm,
++		&fan_p3_temp,
++		&fan_p3_pwm,
++		&fan_p4_temp,
++		&fan_p4_pwm,
++		&pump_custom_pwm,
++		&fan_step_time,
++		NULL
++	},
++};
++
++/* =========================================================================
++ * 3. Performance, CPU Lite Load Undervolting, & Fine-Grained CPU Controls
++ * ========================================================================= */
++static void oc_watchdog_status_update(struct sm_object *new)
++{
++	if (mem_recovery_level() != MEM_LEVEL_USER)
++		new->sm_comment.ui_name =
++			"Watchdog Status: RECOVERY ACTIVE (Custom CPU Lite Load / Undervolt bypassed)";
++	else
++		new->sm_comment.ui_name =
++			"Watchdog Status: Normal (2-boot automatic CMOS fallback armed)";
++}
++
++static const struct sm_object oc_watchdog_status = SM_DECLARE_COMMENT({
++	.ui_name	= "Watchdog Status",
++	.ui_helptext	= "If an aggressive undervolt or core setting fails"
++			  " twice before UEFI handoff,"
++			  " Intel safe defaults are restored automatically until you adjust a setting.",
++}, WITH_CALLBACK(oc_watchdog_status_update));
++
++static const struct sm_object cpu_cooler_profile = SM_DECLARE_ENUM({
++	.opt_name	= "cpu_cooler_profile",
++	.ui_name	= "CPU Cooler Tuning",
++	.ui_helptext	= "Boxed Cooler enforces Intel default SKU PL1/PL2 (65"
++			  " W / 219 W on i7-14700F);"
++			  " Tower Air raises sustained PL1/PL2 to 253 W (307 A IccMax); Water Cooler"
++			  " unlocks up to 4095 W; Custom allows manual PL1/PL2 wattage.",
++	.default_value	= MS7D98_COOLER_INTEL_DEFAULT,
++	.values		= (const struct sm_enum_value[]) {
++		{ "Boxed Cooler (Intel Default PL1/PL2)", MS7D98_COOLER_INTEL_DEFAULT },
++		{ "Tower Air Cooler (MSI Performance 253 W)", MS7D98_COOLER_TOWER_AIR },
++		{ "Water Cooler (MSI Unlimited 4095 W)", MS7D98_COOLER_WATER },
++		{ "Custom PL1 / PL2 Watts", MS7D98_COOLER_CUSTOM },
++		SM_ENUM_VALUE_END
++	},
++});
++
++static const struct sm_object custom_pl1_watts = SM_DECLARE_NUMBER({
++	.opt_name	= "custom_pl1_watts",
++	.ui_name	= "Custom CPU Power Limit 1 (0 = SKU Default)",
++	.ui_helptext	= "Long-duration CPU package power limit in Watts (35"
++			  " - 4095, 0 = SKU Default).",
++	.default_value	= 0,
++	.min		= 0,
++	.max		= 4095,
++	.step		= 1,
++}, WITH_DEP_VALUES(&cpu_cooler_profile, MS7D98_COOLER_CUSTOM));
++
++static const struct sm_object custom_pl2_watts = SM_DECLARE_NUMBER({
++	.opt_name	= "custom_pl2_watts",
++	.ui_name	= "Custom CPU Power Limit 2 (0 = SKU Default)",
++	.ui_helptext	= "Short-duration CPU turbo power limit in Watts (35 -"
++			  " 4095, 0 = SKU Default).",
++	.default_value	= 0,
++	.min		= 0,
++	.max		= 4095,
++	.step		= 1,
++}, WITH_DEP_VALUES(&cpu_cooler_profile, MS7D98_COOLER_CUSTOM));
++
++static const struct sm_object cpu_lite_load = SM_DECLARE_ENUM({
++	.opt_name	= "cpu_lite_load",
++	.ui_name	= "CPU Lite Load (AC/DC VRM Loadline)",
++	.ui_helptext	= "MSI's signature LGA1700 temperature & Vcore tuning"
++			  " control. Lower modes"
++			  " reduce AC Loadline (undervolting Vcore while keeping DC Loadline matched"
++			  " to the Richtek RT3628AE 1.10 mOhm VRM for accurate wattage telemetry)."
++			  " Protected by the 2-boot CMOS watchdog.",
++	.default_value	= MS7D98_LITE_LOAD_AUTO,
++	.values		= (const struct sm_enum_value[]) {
++		{ "Auto (Intel SKU Default)", 0 },
++		{ "Mode 1  (AC 0.10 / DC 1.10 mOhm - Extreme UV)", 1 },
++		{ "Mode 2  (AC 0.20 / DC 1.10 mOhm)", 2 },
++		{ "Mode 3  (AC 0.30 / DC 1.10 mOhm)", 3 },
++		{ "Mode 4  (AC 0.40 / DC 1.10 mOhm)", 4 },
++		{ "Mode 5  (AC 0.50 / DC 1.10 mOhm)", 5 },
++		{ "Mode 6  (AC 0.60 / DC 1.10 mOhm)", 6 },
++		{ "Mode 7  (AC 0.70 / DC 1.10 mOhm)", 7 },
++		{ "Mode 8  (AC 0.80 / DC 1.10 mOhm)", 8 },
++		{ "Mode 9  (AC 0.85 / DC 1.10 mOhm - Typical Sweet Spot)", 9 },
++		{ "Mode 10 (AC 0.90 / DC 1.10 mOhm)", 10 },
++		{ "Mode 11 (AC 1.00 / DC 1.10 mOhm)", 11 },
++		{ "Mode 12 (AC 1.10 / DC 1.10 mOhm - Intel 65W/125W Spec)", 12 },
++		{ "Mode 13 (AC 1.20 / DC 1.20 mOhm)", 13 },
++		{ "Mode 14 (AC 1.30 / DC 1.30 mOhm)", 14 },
++		{ "Mode 15 (AC 1.40 / DC 1.40 mOhm)", 15 },
++		{ "Mode 16 (AC 1.50 / DC 1.50 mOhm)", 16 },
++		{ "Mode 17 (AC 1.60 / DC 1.60 mOhm)", 17 },
++		{ "Mode 18 (AC 1.70 / DC 1.70 mOhm - Intel 35W Spec)", 18 },
++		{ "Custom Manual AC / DC Loadline", MS7D98_LITE_LOAD_CUSTOM },
++		SM_ENUM_VALUE_END
++	},
++});
++
++static const struct sm_object cpu_ac_loadline = SM_DECLARE_NUMBER({
++	.opt_name	= "cpu_ac_loadline",
++	.ui_name	= "Custom IA AC Loadline (1/100 mOhm, 110 = 1.10 mOhm)",
++	.ui_helptext	= "Manual IA AC loadline in 0.01 mOhm units (10 - 250,"
++			  " 0 = SKU Default).",
++	.default_value	= 110,
++	.min		= 0,
++	.max		= 250,
++	.step		= 5,
++}, WITH_DEP_VALUES(&cpu_lite_load, MS7D98_LITE_LOAD_CUSTOM));
++
++static const struct sm_object cpu_dc_loadline = SM_DECLARE_NUMBER({
++	.opt_name	= "cpu_dc_loadline",
++	.ui_name	= "Custom IA DC Loadline (1/100 mOhm, 110 = 1.10 mOhm)",
++	.ui_helptext	= "Manual IA DC loadline in 0.01 mOhm units (10 - 250,"
++			  " 0 = SKU Default).",
++	.default_value	= 110,
++	.min		= 0,
++	.max		= 250,
++	.step		= 5,
++}, WITH_DEP_VALUES(&cpu_lite_load, MS7D98_LITE_LOAD_CUSTOM));
++
++static const struct sm_object cpu_ia_cep = SM_DECLARE_ENUM({
++	.opt_name	= "cpu_ia_cep",
++	.ui_name	= "IA CEP (Current Excursion Protection)",
++	.ui_helptext	= "Disable IA CEP on supported CPUs if low CPU Lite Load modes trigger"
++			  " clock-stretching under heavy all-core loads.",
++	.default_value	= 0,
++	.values		= (const struct sm_enum_value[]) {
++		{ "Auto (Intel Default)", 0 },
++		{ "Enabled", 1 },
++		{ "Disabled (Prevent Undervolt Clock Stretching)", 2 },
++		SM_ENUM_VALUE_END
++	},
++});
++
++static const struct sm_object cpu_uvp = SM_DECLARE_BOOL({
++	.opt_name	= "cpu_uvp",
++	.ui_name	= "CPU UnderVolt Protection (UVP)",
++	.ui_helptext	= "When enabled (Intel default), blocks negative VF voltage offsets."
++			  " Disable to allow VF curve undervolting on unlocked/supported CPUs.",
++	.default_value	= true,
++});
++
++static const struct sm_object cpu_vcore_offset = SM_DECLARE_ENUM({
++	.opt_name	= "cpu_vcore_offset",
++	.ui_name	= "CPU Core / E-Core VF Voltage Offset",
++	.ui_helptext	= "Applies a global P-core & E-core VF voltage offset on unlocked CPUs."
++			  " For locked non-K B760 CPUs (e.g. i7-14700F), use CPU Lite Load above.",
++	.default_value	= 0,
++	.values		= (const struct sm_enum_value[]) {
++		{ "Auto (0 mV)", 0 },
++		{ "-25 mV", 1 },
++		{ "-50 mV", 2 },
++		{ "-75 mV", 3 },
++		{ "-100 mV", 4 },
++		{ "-125 mV", 5 },
++		{ "-150 mV", 6 },
++		{ "+25 mV", 7 },
++		{ "+50 mV", 8 },
++		SM_ENUM_VALUE_END
++	},
++});
++
++static const struct sm_object cpu_vr_vlimit_mv = SM_DECLARE_ENUM({
++	.opt_name	= "cpu_vr_vlimit_mv",
++	.ui_name	= "CPU VR Max Voltage Limit (Silicon Safeguard)",
++	.ui_helptext	= "Programs PCODE VrVoltageLimit on the IA rail to cap peak single-core"
++			  " VID requests and protect 13th/14th-Gen Raptor Lake silicon longevity.",
++	.default_value	= 0,
++	.values		= (const struct sm_enum_value[]) {
++		{ "Auto (Intel Microcode Default)", 0 },
++		{ "1.350 V (1350 mV)", 1350 },
++		{ "1.400 V (1400 mV - Recommended Cap)", 1400 },
++		{ "1.450 V (1450 mV)", 1450 },
++		{ "1.500 V (1500 mV)", 1500 },
++		{ "1.550 V (1550 mV)", 1550 },
++		SM_ENUM_VALUE_END
++	},
++});
++
++static const struct sm_object vr_acoustic_mode = SM_DECLARE_ENUM({
++	.opt_name	= "vr_acoustic_mode",
++	.ui_name	= "VR Acoustic Noise Mitigation (Coil Whine)",
++	.ui_helptext	= "Softens deep package C-state VRM voltage slew transitions to reduce"
++			  " audible VRM inductor whine during idle/light loads.",
++	.default_value	= 0,
++	.values		= (const struct sm_enum_value[]) {
++		{ "Disabled (Default)", 0 },
++		{ "Enabled (Fast/2 Slew Rate)", 1 },
++		{ "Enabled (Fast/4 Slew Rate)", 2 },
++		{ "Enabled (Fast/8 Slew Rate)", 3 },
++		{ "Enabled (Fast/16 Max Quiet)", 4 },
++		SM_ENUM_VALUE_END
++	},
++});
++
++static const struct sm_object active_p_cores = SM_DECLARE_ENUM({
++	.opt_name	= "active_p_cores",
++	.ui_name	= "Active Performance Cores (P-Cores)",
++	.ui_helptext	= "Number of enabled Performance cores (at least 1"
++			  " P-core is always kept active).",
++	.default_value	= 0,
++	.values		= (const struct sm_enum_value[]) {
++		{ "All P-Cores (Default)", 0 },
++		{ "7 P-Cores", 7 },
++		{ "6 P-Cores", 6 },
++		{ "4 P-Cores", 4 },
++		{ "2 P-Cores", 2 },
++		{ "1 P-Core", 1 },
++		SM_ENUM_VALUE_END
++	},
++});
++
++static const struct sm_object active_e_cores = SM_DECLARE_ENUM({
++	.opt_name	= "active_e_cores",
++	.ui_name	= "Active Efficient Cores (E-Cores)",
++	.ui_helptext	= "Number of enabled Efficient Atom cores. Select 0 to run in pure"
++			  " homogeneous P-core mode (useful for legacy games or AVX-512/RT pinning).",
++	.default_value	= 0xff,
++	.values		= (const struct sm_enum_value[]) {
++		{ "All E-Cores (Default)", 0xff },
++		{ "8 E-Cores", 8 },
++		{ "4 E-Cores", 4 },
++		{ "2 E-Cores", 2 },
++		{ "1 E-Core", 1 },
++		{ "0 (Disable All E-Cores)", 0 },
++		SM_ENUM_VALUE_END
++	},
++});
++
++static const struct sm_object turbo_mode = SM_DECLARE_BOOL({
++	.opt_name	= "turbo_mode",
++	.ui_name	= "Intel Turbo Boost Technology",
++	.ui_helptext	= "Allow CPU cores to boost above base frequency"
++			  " within thermal and PL1/PL2 limits.",
++	.default_value	= true,
++});
++
++static const struct sm_object eist_hwp = SM_DECLARE_BOOL({
++	.opt_name	= "eist_hwp",
++	.ui_name	= "Intel SpeedStep (EIST) & Speed Shift (HWP)",
++	.ui_helptext	= "Enable hardware-autonomous P-state frequency and voltage scaling.",
++	.default_value	= true,
++});
++
++static const struct sm_object cpu_cstates = SM_DECLARE_BOOL({
++	.opt_name	= "cpu_cstates",
++	.ui_name	= "CPU C-States (Idle Power Saving)",
++	.ui_helptext	= "Allow idle CPU cores to enter low-power halt"
++			  " states. Disable for ultra-low"
++			  " deterministic wakeup latency.",
++	.default_value	= true,
++});
++
++static const struct sm_object cpu_c1e = SM_DECLARE_BOOL({
++	.opt_name	= "cpu_c1e",
++	.ui_name	= "Enhanced Halt State (C1E)",
++	.ui_helptext	= "Drop CPU frequency and voltage to minimum when halted in C1.",
++	.default_value	= true,
++}, WITH_DEP_VALUES(&cpu_cstates, 1));
++
++static const struct sm_object pkg_cstate_limit = SM_DECLARE_ENUM({
++	.opt_name	= "pkg_cstate_limit",
++	.ui_name	= "Package C-State Limit",
++	.ui_helptext	= "Deepest idle C-state allowed for the CPU package.",
++	.default_value	= 0xfe,
++	.values		= (const struct sm_enum_value[]) {
++		{ "Default (C8 Desktop)", 0xfe },
++		{ "Auto (CPU Max)", 255 },
++		{ "C0 / C1 (No Deep Package Sleep)", 0 },
++		{ "C2", 1 },
++		{ "C6", 3 },
++		{ "C8", 6 },
++		{ "C10", 8 },
++		SM_ENUM_VALUE_END
++	},
++}, WITH_DEP_VALUES(&cpu_cstates, 1));
++
++static const struct sm_object cpu_max_temp_c = SM_DECLARE_ENUM({
++	.opt_name	= "cpu_max_temp_c",
++	.ui_name	= "CPU Max Temperature Limit (TCC Offset)",
++	.ui_helptext	= "Lowers the hardware thermal throttling target below 100 C via"
++			  " TccActivationOffset and MSR_TEMPERATURE_TARGET.",
++	.default_value	= 100,
++	.values		= (const struct sm_enum_value[]) {
++		{ "100 C (Intel TjMax Default)", 100 },
++		{ "95 C", 95 },
++		{ "90 C", 90 },
++		{ "85 C (Cool & Quiet)", 85 },
++		{ "80 C", 80 },
++		{ "75 C", 75 },
++		{ "70 C", 70 },
++		SM_ENUM_VALUE_END
++	},
++});
++
++static const struct sm_object pcie_aspm_mode = SM_DECLARE_ENUM({
++	.opt_name	= "pcie_aspm_mode",
++	.ui_name	= "PCIe Active State Power Management (ASPM)",
++	.ui_helptext	= "Optional in-band L0s/L1 link power saving. Disabled"
++			  " by default matching"
++			  " OEM MSI BIOS for maximum discrete GPU & NVMe compatibility (L1.1/L1.2"
++			  " substates stay off because board PCIe clocks are free-running).",
++	.default_value	= 0,
++	.values		= (const struct sm_enum_value[]) {
++		{ "Disabled (MSI Default)", 0 },
++		{ "L0s", 1 },
++		{ "L1", 2 },
++		{ "L0s + L1", 3 },
++		SM_ENUM_VALUE_END
++	},
++});
++
++static void peg_status_update(struct sm_object *new)
++{
++	switch (peg_gen5_status()) {
++	case PEG_STATUS_FALLBACK_BOOT:
++		new->sm_comment.ui_name = "PCI_E1: FELL BACK to Gen4, boots with Gen5 did not finish";
++		break;
++	case PEG_STATUS_FALLBACK_LINK:
++		new->sm_comment.ui_name = "PCI_E1: FELL BACK to Gen4, link failed at Gen5";
++		break;
++	default:
++		new->sm_comment.ui_name = "PCI_E1: using the setting below";
++		break;
++	}
++}
++
++static const struct sm_object peg_status = SM_DECLARE_COMMENT({
++	.ui_name	= "PCI_E1",
++	.ui_helptext	= "After a fallback, Gen5 is tried again once the option below was"
++			  " turned off for one boot and on again.",
++}, WITH_CALLBACK(peg_status_update));
++
++static const struct sm_object peg_gen5 = SM_DECLARE_ENUM({
++	.opt_name	= "peg_gen5",
++	.ui_name	= "PCI_E1 (x16 Slot) Maximum Speed",
++	.ui_helptext	= "The board is built for Gen4 in this slot. Gen5 is outside of what"
++			  " the vendor supports and may be unstable. If the system does not"
++			  " boot or the link fails with Gen5, Gen4 is used again automatically.",
++	.default_value	= 0,
++	.values		= (const struct sm_enum_value[]) {
++		{ "Gen4 (Default)", 0 },
++		{ "Gen5, fall back to Gen4", 1 },
++		SM_ENUM_VALUE_END
++	},
++});
++
++static struct sm_obj_form performance = {
++	.ui_name = "Performance",
++	.obj_list = (const struct sm_object *[]) {
++		&oc_watchdog_status,
++		&cpu_cooler_profile,
++		&custom_pl1_watts,
++		&custom_pl2_watts,
++		&cpu_lite_load,
++		&cpu_ac_loadline,
++		&cpu_dc_loadline,
++		&cpu_ia_cep,
++		&cpu_uvp,
++		&cpu_vcore_offset,
++		&cpu_vr_vlimit_mv,
++		&vr_acoustic_mode,
++		&active_p_cores,
++		&active_e_cores,
++		&hyper_threading,
++		&turbo_mode,
++		&eist_hwp,
++		&cpu_cstates,
++		&cpu_c1e,
++		&pkg_cstate_limit,
++		&cpu_max_temp_c,
++		&pcie_aspm_mode,
++		&pciexp_speed,
++		&peg_status,
++		&peg_gen5,
++		NULL
++	},
++};
++
++/* =========================================================================
++ * 4. Memory, "Memory Try It!" DDR5 Presets, & Extended Sub-Timings
++ * ========================================================================= */
++static void mem_status_update(struct sm_object *new)
++{
++	switch (mem_recovery_level()) {
++	case MEM_LEVEL_SAFE:
++		new->sm_comment.ui_name = "Status: RECOVERY, running at up to 3600 MT/s";
++		break;
++	case MEM_LEVEL_LAST_RESORT:
++		new->sm_comment.ui_name = "Status: RECOVERY, running at up to 3200 MT/s (Gear 4)";
++		break;
++	default:
++		new->sm_comment.ui_name = "Status: using the settings below";
++		break;
++	}
++}
++
++static const struct sm_object mem_status = SM_DECLARE_COMMENT({
++	.ui_name	= "Status",
++	.ui_helptext	= "In recovery, the settings below failed or CMOS was cleared."
++			  " They are ignored until one of them is changed.",
++}, WITH_CALLBACK(mem_status_update));
++
++static const struct sm_object mem_try_it = SM_DECLARE_ENUM({
++	.opt_name	= "mem_try_it",
++	.ui_name	= "Memory Try It! (One-Click DDR5 Preset)",
++	.ui_helptext	= "MSI-style one-click DDR5 frequency, primary timing,"
++			  " and VDD/VDDQ presets."
++			  " Automatically falls back to safe DDR5-3600 if training fails twice.",
++	.default_value	= MS7D98_TRY_IT_DISABLED,
++	.values		= (const struct sm_enum_value[]) {
++		{ "Disabled (Use Memory Profile Below)", MS7D98_TRY_IT_DISABLED },
++		{ "DDR5-4800 CL36-38-38-76 (1.15 V)", MS7D98_TRY_IT_4800_CL36 },
++		{ "DDR5-4800 CL40-40-40-77 (1.10 V)", MS7D98_TRY_IT_4800_CL40 },
++		{ "DDR5-5200 CL36-38-38-76 (1.25 V)", MS7D98_TRY_IT_5200_CL36 },
++		{ "DDR5-5200 CL40-40-40-80 (1.20 V)", MS7D98_TRY_IT_5200_CL40 },
++		{ "DDR5-5600 CL36-38-38-76 (1.25 V)", MS7D98_TRY_IT_5600_CL36 },
++		{ "DDR5-5600 CL40-40-40-84 (1.25 V)", MS7D98_TRY_IT_5600_CL40 },
++		{ "DDR5-6000 CL36-38-38-76 (1.35 V)", MS7D98_TRY_IT_6000_CL36 },
++		{ "DDR5-6000 CL40-40-40-84 (1.35 V)", MS7D98_TRY_IT_6000_CL40 },
++		{ "DDR5-6400 CL38-40-40-84 (1.40 V)", MS7D98_TRY_IT_6400_CL38 },
++		SM_ENUM_VALUE_END
++	},
++});
++
++static const struct sm_object mem_profile = SM_DECLARE_ENUM({
++	.opt_name	= "mem_profile",
++	.ui_name	= "Memory Profile",
++	.ui_helptext	= "JEDEC is the safe standard speed. XMP or Custom"
++			  " unlocks higher speeds and timings.",
++	.default_value	= 0,
++	.values		= (const struct sm_enum_value[]) {
++		{ "JEDEC (Default)", 0 },
++		{ "XMP Profile 1", 2 },
++		{ "XMP Profile 2", 3 },
++		{ "Custom Timings", 1 },
++		SM_ENUM_VALUE_END
++	},
++}, WITH_DEP_VALUES(&mem_try_it, 0));
++
++static const struct sm_object mem_max_freq = SM_DECLARE_ENUM({
++	.opt_name	= "mem_max_freq",
++	.ui_name	= "Memory Speed Limit",
++	.ui_helptext	= "Upper frequency limit in MT/s.",
++	.default_value	= 0,
++	.values		= (const struct sm_enum_value[]) {
++		{ "Auto", 0 },
++		{ "3200 MT/s", 3200 },
++		{ "3600 MT/s", 3600 },
++		{ "4000 MT/s", 4000 },
++		{ "4400 MT/s", 4400 },
++		{ "4800 MT/s", 4800 },
++		{ "5200 MT/s", 5200 },
++		{ "5600 MT/s", 5600 },
++		{ "6000 MT/s", 6000 },
++		{ "6400 MT/s", 6400 },
++		{ "6800 MT/s", 6800 },
++		SM_ENUM_VALUE_END
++	},
++});
++
++static const struct sm_object mem_sagv = SM_DECLARE_BOOL({
++	.opt_name	= "mem_sagv",
++	.ui_name	= "Dynamic Memory Speed (SaGv)",
++	.ui_helptext	= "Lower the memory speed when idle to save power.",
++	.default_value	= true,
++});
++
++static const struct sm_object mem_gear = SM_DECLARE_ENUM({
++	.opt_name	= "mem_gear",
++	.ui_name	= "Gear Ratio",
++	.ui_helptext	= "Memory controller to memory clock ratio. Used with"
++			  " SaGv disabled only.",
++	.default_value	= 0,
++	.values		= (const struct sm_enum_value[]) {
++		{ "Auto", 0 },
++		{ "Gear 2", 2 },
++		{ "Gear 4", 4 },
++		SM_ENUM_VALUE_END
++	},
++});
++
++static const struct sm_object mem_nmode = SM_DECLARE_ENUM({
++	.opt_name	= "mem_nmode",
++	.ui_name	= "Command Rate",
++	.ui_helptext	= "2N is slower, but more stable for dual-DIMM DDR5 configurations.",
++	.default_value	= 0,
++	.values		= (const struct sm_enum_value[]) {
++		{ "Auto", 0 },
++		{ "1N", 1 },
++		{ "2N", 2 },
++		SM_ENUM_VALUE_END
++	},
++});
++
++static const struct sm_object mem_safe_training = SM_DECLARE_BOOL({
++	.opt_name	= "mem_safe_training",
++	.ui_name	= "Conservative Training",
++	.ui_helptext	= "Use safer training parameters. Helps with mixed or"
++			  " unstable modules.",
++	.default_value	= false,
++});
++
++static const struct sm_object mem_no_power_down = SM_DECLARE_BOOL({
++	.opt_name	= "mem_no_power_down",
++	.ui_name	= "Disable Memory Power Down",
++	.ui_helptext	= "Keep idle memory powered for lower access latency.",
++	.default_value	= false,
++});
++
++static const struct sm_object mem_vdd_mv = SM_DECLARE_ENUM({
++	.opt_name	= "mem_vdd_mv",
++	.ui_name	= "Memory Voltage (VDD)",
++	.ui_helptext	= "DDR5 PMIC VDD voltage (1.10 V JEDEC standard; 1.35-1.435 V XMP OC).",
++	.default_value	= 0,
++	.values		= (const struct sm_enum_value[]) {
++		{ "Auto", 0 },
++		{ "1.10 V", 1100 },
++		{ "1.15 V", 1150 },
++		{ "1.20 V", 1200 },
++		{ "1.25 V", 1250 },
++		{ "1.30 V", 1300 },
++		{ "1.35 V", 1350 },
++		{ "1.40 V", 1400 },
++		{ "1.435 V", 1435 },
++		SM_ENUM_VALUE_END
++	},
++});
++
++static const struct sm_object mem_vddq_mv = SM_DECLARE_ENUM({
++	.opt_name	= "mem_vddq_mv",
++	.ui_name	= "Memory I/O Voltage (VDDQ)",
++	.ui_helptext	= "Auto follows VDD. Supports up to 1.435 V.",
++	.default_value	= 0,
++	.values		= (const struct sm_enum_value[]) {
++		{ "Auto", 0 },
++		{ "1.10 V", 1100 },
++		{ "1.15 V", 1150 },
++		{ "1.20 V", 1200 },
++		{ "1.25 V", 1250 },
++		{ "1.30 V", 1300 },
++		{ "1.35 V", 1350 },
++		{ "1.40 V", 1400 },
++		{ "1.435 V", 1435 },
++		SM_ENUM_VALUE_END
++	},
++});
++
++static const struct sm_object mem_vpp_mv = SM_DECLARE_ENUM({
++	.opt_name	= "mem_vpp_mv",
++	.ui_name	= "Memory VPP Voltage",
++	.ui_helptext	= "DDR5 wordline boost supply (1.80 V standard).",
++	.default_value	= 0,
++	.values		= (const struct sm_enum_value[]) {
++		{ "Auto", 0 },
++		{ "1.80 V", 1800 },
++		{ "1.85 V", 1850 },
++		{ "1.90 V", 1900 },
++		{ "1.95 V", 1950 },
++		SM_ENUM_VALUE_END
++	},
++});
++
++static const struct sm_object mem_tcl = SM_DECLARE_NUMBER({
++	.opt_name	= "mem_tcl",
++	.ui_name	= "tCL (0 = Auto)",
++	.ui_helptext	= "CAS Latency (22 - 64, 0 = Auto). Used by Custom Timings.",
++	.default_value	= 0,
++	.min		= 0,
++	.max		= 64,
++	.step		= 1,
++}, WITH_DEP_VALUES(&mem_profile, 1));
++
++static const struct sm_object mem_trcd_trp = SM_DECLARE_NUMBER({
++	.opt_name	= "mem_trcd_trp",
++	.ui_name	= "tRCD / tRP (0 = Auto)",
++	.ui_helptext	= "RAS-to-CAS and Row Precharge delay (22 - 63, 0 = Auto).",
++	.default_value	= 0,
++	.min		= 0,
++	.max		= 63,
++	.step		= 1,
++}, WITH_DEP_VALUES(&mem_profile, 1));
++
++static const struct sm_object mem_tras = SM_DECLARE_NUMBER({
++	.opt_name	= "mem_tras",
++	.ui_name	= "tRAS (0 = Auto)",
++	.ui_helptext	= "Row Active Time (32 - 128, 0 = Auto).",
++	.default_value	= 0,
++	.min		= 0,
++	.max		= 128,
++	.step		= 1,
++}, WITH_DEP_VALUES(&mem_profile, 1));
++
++static const struct sm_object mem_trfc = SM_DECLARE_NUMBER({
++	.opt_name	= "mem_trfc",
++	.ui_name	= "tRFC (0 = Auto)",
++	.ui_helptext	= "Refresh Recovery Delay (100 - 1023, 0 = Auto).",
++	.default_value	= 0,
++	.min		= 0,
++	.max		= 1023,
++	.step		= 1,
++}, WITH_DEP_VALUES(&mem_profile, 1));
++
++static const struct sm_object mem_trfcpb = SM_DECLARE_NUMBER({
++	.opt_name	= "mem_trfcpb",
++	.ui_name	= "tRFCpb (0 = Auto)",
++	.ui_helptext	= "DDR5 Per-Bank Refresh Recovery Delay (60 - 65535, 0 = Auto).",
++	.default_value	= 0,
++	.min		= 0,
++	.max		= 65535,
++	.step		= 1,
++}, WITH_DEP_VALUES(&mem_profile, 1));
++
++static const struct sm_object mem_trfc2 = SM_DECLARE_NUMBER({
++	.opt_name	= "mem_trfc2",
++	.ui_name	= "tRFC2 (0 = Auto)",
++	.ui_helptext	= "DDR5 2x Fine-Granularity Refresh Recovery Delay (60"
++			  " - 65535, 0 = Auto).",
++	.default_value	= 0,
++	.min		= 0,
++	.max		= 65535,
++	.step		= 1,
++}, WITH_DEP_VALUES(&mem_profile, 1));
++
++static const struct sm_object mem_trfc4 = SM_DECLARE_NUMBER({
++	.opt_name	= "mem_trfc4",
++	.ui_name	= "tRFC4 (0 = Auto)",
++	.ui_helptext	= "DDR5 4x Refresh Recovery Delay (60 - 65535, 0 = Auto).",
++	.default_value	= 0,
++	.min		= 0,
++	.max		= 65535,
++	.step		= 1,
++}, WITH_DEP_VALUES(&mem_profile, 1));
++
++static const struct sm_object mem_trefi = SM_DECLARE_NUMBER({
++	.opt_name	= "mem_trefi",
++	.ui_name	= "tREFI (0 = Auto)",
++	.ui_helptext	= "Refresh Interval (1000 - 65535, 0 = Auto).",
++	.default_value	= 0,
++	.min		= 0,
++	.max		= 65535,
++	.step		= 1,
++}, WITH_DEP_VALUES(&mem_profile, 1));
++
++static const struct sm_object mem_tcwl = SM_DECLARE_NUMBER({
++	.opt_name	= "mem_tcwl",
++	.ui_name	= "tCWL (0 = Auto)",
++	.ui_helptext	= "CAS Write Latency (20 - 64, 0 = Auto).",
++	.default_value	= 0,
++	.min		= 0,
++	.max		= 64,
++	.step		= 1,
++}, WITH_DEP_VALUES(&mem_profile, 1));
++
++static const struct sm_object mem_tfaw = SM_DECLARE_NUMBER({
++	.opt_name	= "mem_tfaw",
++	.ui_name	= "tFAW (0 = Auto)",
++	.ui_helptext	= "Four Activate Window Delay (16 - 63, 0 = Auto).",
++	.default_value	= 0,
++	.min		= 0,
++	.max		= 63,
++	.step		= 1,
++}, WITH_DEP_VALUES(&mem_profile, 1));
++
++static const struct sm_object mem_trrd = SM_DECLARE_NUMBER({
++	.opt_name	= "mem_trrd",
++	.ui_name	= "tRRD (0 = Auto)",
++	.ui_helptext	= "Row-to-Row Activate Delay (4 - 15, 0 = Auto).",
++	.default_value	= 0,
++	.min		= 0,
++	.max		= 15,
++	.step		= 1,
++}, WITH_DEP_VALUES(&mem_profile, 1));
++
++static const struct sm_object mem_trrd_l = SM_DECLARE_NUMBER({
++	.opt_name	= "mem_trrd_l",
++	.ui_name	= "tRRD_L (0 = Auto)",
++	.ui_helptext	= "Same-Bank-Group Activate-to-Activate Delay (4 - 80, 0 = Auto).",
++	.default_value	= 0,
++	.min		= 0,
++	.max		= 80,
++	.step		= 1,
++}, WITH_DEP_VALUES(&mem_profile, 1));
++
++static const struct sm_object mem_trrd_s = SM_DECLARE_NUMBER({
++	.opt_name	= "mem_trrd_s",
++	.ui_name	= "tRRD_S (0 = Auto)",
++	.ui_helptext	= "Different-Bank-Group Activate-to-Activate Delay (4 - 80, 0 = Auto).",
++	.default_value	= 0,
++	.min		= 0,
++	.max		= 80,
++	.step		= 1,
++}, WITH_DEP_VALUES(&mem_profile, 1));
++
++static const struct sm_object mem_trtp = SM_DECLARE_NUMBER({
++	.opt_name	= "mem_trtp",
++	.ui_name	= "tRTP (0 = Auto)",
++	.ui_helptext	= "Read-to-Precharge Delay (4 - 15, 0 = Auto).",
++	.default_value	= 0,
++	.min		= 0,
++	.max		= 15,
++	.step		= 1,
++}, WITH_DEP_VALUES(&mem_profile, 1));
++
++static const struct sm_object mem_twtr = SM_DECLARE_NUMBER({
++	.opt_name	= "mem_twtr",
++	.ui_name	= "tWTR (0 = Auto)",
++	.ui_helptext	= "Write-to-Read Delay (4 - 28, 0 = Auto).",
++	.default_value	= 0,
++	.min		= 0,
++	.max		= 28,
++	.step		= 1,
++}, WITH_DEP_VALUES(&mem_profile, 1));
++
++static const struct sm_object mem_twtr_l = SM_DECLARE_NUMBER({
++	.opt_name	= "mem_twtr_l",
++	.ui_name	= "tWTR_L (0 = Auto)",
++	.ui_helptext	= "Same-Bank-Group Write-to-Read Delay (4 - 127, 0 = Auto).",
++	.default_value	= 0,
++	.min		= 0,
++	.max		= 127,
++	.step		= 1,
++}, WITH_DEP_VALUES(&mem_profile, 1));
++
++static const struct sm_object mem_twtr_s = SM_DECLARE_NUMBER({
++	.opt_name	= "mem_twtr_s",
++	.ui_name	= "tWTR_S (0 = Auto)",
++	.ui_helptext	= "Different-Bank-Group Write-to-Read Delay (4 - 50, 0 = Auto).",
++	.default_value	= 0,
++	.min		= 0,
++	.max		= 50,
++	.step		= 1,
++}, WITH_DEP_VALUES(&mem_profile, 1));
++
++static const struct sm_object mem_twr = SM_DECLARE_ENUM({
++	.opt_name	= "mem_twr",
++	.ui_name	= "tWR",
++	.ui_helptext	= "Write Recovery Time. Used by Custom Timings.",
++	.default_value	= 0,
++	.values		= (const struct sm_enum_value[]) {
++		{ "Auto", 0 },
++		{ "10", 10 },
++		{ "12", 12 },
++		{ "14", 14 },
++		{ "16", 16 },
++		{ "18", 18 },
++		{ "20", 20 },
++		{ "24", 24 },
++		{ "30", 30 },
++		{ "34", 34 },
++		{ "40", 40 },
++		SM_ENUM_VALUE_END
++	},
++}, WITH_DEP_VALUES(&mem_profile, 1));
++
++static const struct sm_object mem_fast_boot = SM_DECLARE_BOOL({
++	.opt_name	= "mem_fast_boot",
++	.ui_name	= "Memory Fast Boot",
++	.ui_helptext	= "Reuse saved training results. Disable to train"
++			  " memory on every boot.",
++	.default_value	= true,
++});
++
++static const struct sm_object mem_recovery = SM_DECLARE_BOOL({
++	.opt_name	= "mem_recovery",
++	.ui_name	= "Memory & OC Failure Recovery Watchdog",
++	.ui_helptext	= "Automatically revert to safe settings after two incomplete boots.",
++	.default_value	= true,
++});
++
++static const struct sm_object mem_retry = SM_DECLARE_BOOL({
++	.opt_name	= "mem_retry",
++	.ui_name	= "Retry Settings After Recovery",
++	.ui_helptext	= "Toggle in either direction to re-try custom Memory"
++			  " or CPU Lite Load settings.",
++	.default_value	= false,
++});
++
++static const struct sm_object mem_rmt = SM_DECLARE_BOOL({
++	.opt_name	= "mem_rmt",
++	.ui_name	= "Rank Margin Tool (RMT)",
++	.ui_helptext	= "Run Intel Rank Margin Tool during training and log"
++			  " margins to JCOM1/cbmem.",
++	.default_value	= false,
++});
++
++static const struct sm_object mem_train_trace = SM_DECLARE_BOOL({
++	.opt_name	= "mem_train_trace",
++	.ui_name	= "MRC Training Trace (Serial)",
++	.ui_helptext	= "Print step-by-step Intel MRC training states to the"
++			  " JCOM1 serial console.",
++	.default_value	= false,
++});
++
++static struct sm_obj_form memory = {
++	.ui_name = "Memory",
++	.obj_list = (const struct sm_object *[]) {
++		&mem_status,
++		&mem_try_it,
++		&mem_profile,
++		&mem_max_freq,
++		&mem_sagv,
++		&mem_gear,
++		&mem_nmode,
++		&mem_safe_training,
++		&mem_no_power_down,
++		&mem_vdd_mv,
++		&mem_vddq_mv,
++		&mem_vpp_mv,
++		&mem_tcl,
++		&mem_trcd_trp,
++		&mem_tras,
++		&mem_trfc,
++		&mem_trfcpb,
++		&mem_trfc2,
++		&mem_trfc4,
++		&mem_trefi,
++		&mem_tcwl,
++		&mem_tfaw,
++		&mem_trrd,
++		&mem_trrd_l,
++		&mem_trrd_s,
++		&mem_trtp,
++		&mem_twtr,
++		&mem_twtr_l,
++		&mem_twtr_s,
++		&mem_twr,
++		&mem_fast_boot,
++		&mem_recovery,
++		&mem_retry,
++		&mem_rmt,
++		&mem_train_trace,
++		NULL
++	},
++};
++
++/* =========================================================================
++ * 5. Onboard Devices, Network Stack, Intel VMD RAID, & Board LEDs
++ * ========================================================================= */
++static const struct sm_object onboard_lan = SM_DECLARE_BOOL({
++	.opt_name	= "onboard_lan",
++	.ui_name	= "Onboard 2.5GbE LAN (RTL8125)",
++	.ui_helptext	= "Enable the onboard Realtek RTL8125 2.5GbE controller (PCH RP1)."
++			  " Disabling holds RTL8125 in hardware reset and turns off RJ45 LEDs.",
++	.default_value	= true,
++});
++
++static const struct sm_object onboard_wifi = SM_DECLARE_ENUM({
++	.opt_name	= "onboard_wifi",
++	.ui_name	= "Onboard Wi-Fi 6E & Bluetooth",
++	.ui_helptext	= "Controls M.2 E-Key Realtek RTL8852CE Wi-Fi 6E (PCH RP15) and USB"
++			  " Bluetooth (USB2 Port 13) independently.",
++	.default_value	= MS7D98_WIFI_BT_BOTH,
++	.values		= (const struct sm_enum_value[]) {
++		{ "Wi-Fi 6E + Bluetooth (Default)", MS7D98_WIFI_BT_BOTH },
++		{ "Wi-Fi 6E Only", MS7D98_WIFI_ONLY },
++		{ "Bluetooth Only", MS7D98_BT_ONLY },
++		{ "Disabled", MS7D98_WIFI_BT_DISABLED },
++		SM_ENUM_VALUE_END
++	},
++});
++
++static const struct sm_object onboard_audio = SM_DECLARE_BOOL({
++	.opt_name	= "onboard_audio",
++	.ui_name	= "Onboard HD Audio (Realtek ALC897)",
++	.ui_helptext	= "Enable the PCH High Definition Audio controller (00:1f.3).",
++	.default_value	= true,
++});
++
++static const struct sm_object sata_controller = SM_DECLARE_BOOL({
++	.opt_name	= "sata_controller",
++	.ui_name	= "Onboard SATA AHCI Controller",
++	.ui_helptext	= "Enable the PCH SATA 6Gb/s AHCI controller (00:17.0, SATA5..SATA8).",
++	.default_value	= true,
++});
++
++static const struct sm_object sata_hotplug = SM_DECLARE_BOOL({
++	.opt_name	= "sata_hotplug",
++	.ui_name	= "SATA Hot Plug Support",
++	.ui_helptext	= "Mark onboard SATA ports as hot-plug capable for"
++			  " eSATA or drive bays.",
++	.default_value	= false,
++}, WITH_DEP_VALUES(&sata_controller, 1));
++
++static const struct sm_object vmd_enable = SM_DECLARE_BOOL({
++	.opt_name	= "vmd_enable",
++	.ui_name	= "Intel VMD RAID Controller (00:0e.0)",
++	.ui_helptext	= "Keep disabled (default) for native Linux/Windows"
++			  " NVMe & AHCI drivers."
++			  " Enable to map NVMe & SATA storage under Intel VMD RAID (00:0e.0).",
++	.default_value	= false,
++});
++
++static const struct sm_object parallel_port = SM_DECLARE_BOOL({
++	.opt_name	= "parallel_port",
++	.ui_name	= "Internal Parallel Port (JLPT1)",
++	.ui_helptext	= "Enable the Nuvoton NCT6687D IEEE-1284 parallel port"
++			  " header (0x378, IRQ5).",
++	.default_value	= true,
++});
++
++static const struct sm_object power_led_mode = SM_DECLARE_ENUM({
++	.opt_name	= "power_led_mode",
++	.ui_name	= "Front Panel Power LED (JFP1)",
++	.ui_helptext	= "Controls the front-panel JFP1 Power LED via Nuvoton NCT6687D-W.",
++	.default_value	= 0,
++	.values		= (const struct sm_enum_value[]) {
++		{ "Solid / Dual Color (Default)", 0 },
++		{ "Blinking (1 Hz)", 1 },
++		{ "Off (Stealth)", 2 },
++		SM_ENUM_VALUE_END
++	},
++});
++
++static const struct sm_object ez_debug_leds = SM_DECLARE_BOOL({
++	.opt_name	= "ez_debug_leds",
++	.ui_name	= "Onboard EZ Debug POST LEDs",
++	.ui_helptext	= "Light the 4 onboard EZ Debug LEDs (CPU, DRAM, VGA, BOOT) during POST"
++			  " milestones and turn all 4 off at OS handoff.",
++	.default_value	= true,
++});
++
++static const struct sm_object post_beep = SM_DECLARE_BOOL({
++	.opt_name	= "post_beep",
++	.ui_name	= "POST Success Beep (JFP2 Speaker)",
++	.ui_helptext	= "Emit a short 1 kHz confirmation beep on JFP2 when POST completes.",
++	.default_value	= false,
++});
++
++static const struct sm_object mystic_light_usb_port = SM_DECLARE_BOOL({
++	.opt_name	= "mystic_light_usb_port",
++	.ui_name	= "Mystic Light USB Port (1462:7d98)",
++	.ui_helptext	= "Keep enabled (default) so BIOS, WebHID, and OpenRGB can control the"
++			  " Mystic Light MCU on USB2 Port 10. Disable only to hide USB2 Port 10.",
++	.default_value	= true,
++});
++
++static struct sm_obj_form devices_leds = {
++	.ui_name = "Devices & LEDs",
++	.obj_list = (const struct sm_object *[]) {
++		&onboard_lan,
++		&onboard_wifi,
++		&onboard_audio,
++		&sata_controller,
++		&sata_hotplug,
++		&vmd_enable,
++		&parallel_port,
++		&power_led_mode,
++		&ez_debug_leds,
++		&mystic_light_usb_port,
++		&post_beep,
++		NULL
++	},
++};
++
++/* =========================================================================
++ * 6. Power, Standby Rails, & Wake Events
++ * ========================================================================= */
++static const struct sm_object erp_ready = SM_DECLARE_BOOL({
++	.opt_name	= "erp_ready",
++	.ui_name	= "ErP Ready (EuP 2013 Deep S4/S5)",
++	.ui_helptext	= "Reduce S4/S5 shutdown standby power below 0.5 W by shutting off the"
++			  " 5V_DUAL USB/LAN standby rails and disabling S4/S5 wake-up events.",
++	.default_value	= false,
++});
++
++static const struct sm_object usb_standby_power = SM_DECLARE_BOOL({
++	.opt_name	= "usb_standby_power",
++	.ui_name	= "USB Standby Power at S4/S5",
++	.ui_helptext	= "Keep +5V USB VBUS power active while shut down for"
++			  " charging/peripherals.",
++	.default_value	= true,
++}, WITH_DEP_VALUES(&erp_ready, 0));
++
++static const struct sm_object wake_on_lan = SM_DECLARE_BOOL({
++	.opt_name	= "wake_on_lan",
++	.ui_name	= "Resume By Onboard LAN / PCI-E",
++	.ui_helptext	= "Allow onboard Realtek RTL8125 2.5GbE LAN and PCIe"
++			  " devices to wake from S3/S4/S5.",
++	.default_value	= false,
++}, WITH_DEP_VALUES(&erp_ready, 0));
++
++static const struct sm_object wake_on_usb = SM_DECLARE_BOOL({
++	.opt_name	= "wake_on_usb",
++	.ui_name	= "Resume By USB Device",
++	.ui_helptext	= "Allow USB keyboards, mice, or receivers to wake"
++			  " from sleep or soft-off.",
++	.default_value	= false,
++}, WITH_DEP_VALUES(&erp_ready, 0));
++
++static const struct sm_object wake_on_rtc = SM_DECLARE_BOOL({
++	.opt_name	= "wake_on_rtc",
++	.ui_name	= "Resume By RTC Alarm (Fixed Schedule)",
++	.ui_helptext	= "Automatically wake or power on from S3/S4/S5 at the"
++			  " scheduled RTC time.",
++	.default_value	= false,
++}, WITH_DEP_VALUES(&erp_ready, 0));
++
++static const struct sm_object rtc_wake_day = SM_DECLARE_NUMBER({
++	.opt_name	= "rtc_wake_day",
++	.ui_name	= "RTC Alarm Day of Month (0 = Every Day)",
++	.ui_helptext	= "Day of month (1 - 31) or 0 to wake every day.",
++	.default_value	= 0,
++	.min		= 0,
++	.max		= 31,
++	.step		= 1,
++}, WITH_DEP_VALUES(&wake_on_rtc, 1));
++
++static const struct sm_object rtc_wake_hour = SM_DECLARE_NUMBER({
++	.opt_name	= "rtc_wake_hour",
++	.ui_name	= "RTC Alarm Hour (0 - 23)",
++	.ui_helptext	= "24-hour hardware RTC wake hour (0 - 23, normally UTC in Linux).",
++	.default_value	= 0,
++	.min		= 0,
++	.max		= 23,
++	.step		= 1,
++}, WITH_DEP_VALUES(&wake_on_rtc, 1));
++
++static const struct sm_object rtc_wake_min = SM_DECLARE_NUMBER({
++	.opt_name	= "rtc_wake_min",
++	.ui_name	= "RTC Alarm Minute (0 - 59)",
++	.ui_helptext	= "Hardware RTC wake minute (0 - 59).",
++	.default_value	= 0,
++	.min		= 0,
++	.max		= 59,
++	.step		= 1,
++}, WITH_DEP_VALUES(&wake_on_rtc, 1));
++
++static const struct sm_object rtc_wake_sec = SM_DECLARE_NUMBER({
++	.opt_name	= "rtc_wake_sec",
++	.ui_name	= "RTC Alarm Second (0 - 59)",
++	.ui_helptext	= "Hardware RTC wake second (0 - 59).",
++	.default_value	= 0,
++	.min		= 0,
++	.max		= 59,
++	.step		= 1,
++}, WITH_DEP_VALUES(&wake_on_rtc, 1));
++
++static struct sm_obj_form power = {
++	.ui_name = "Power",
++	.obj_list = (const struct sm_object *[]) {
++		&power_on_after_fail,
++		&erp_ready,
++		&usb_standby_power,
++		&wake_on_lan,
++		&wake_on_usb,
++		&wake_on_rtc,
++		&rtc_wake_day,
++		&rtc_wake_hour,
++		&rtc_wake_min,
++		&rtc_wake_sec,
++		NULL
++	},
++};
++
++/* =========================================================================
++ * 7. Platform, BIOS UI Style, Integrated Graphics, & Security
++ * ========================================================================= */
++static struct sm_obj_form platform = {
++	.ui_name = "Platform",
++	.obj_list = (const struct sm_object *[]) {
++		&me_state,
++		&me_state_counter,
++		&legacy_8254_timer,
++		&vtd,
++		NULL
++	},
++};
++
++static void chassis_status_update(struct sm_object *new)
++{
++	const struct chipset_power_state *ps = pmc_get_power_state();
++	const bool open = (ps && (ps->tco2_sts & TCO2_INTRD_DET)) ||
++			  (tco_read_reg(TCO2_STS) & TCO2_INTRD_DET);
++
++	new->sm_comment.ui_name = open ?
++		"JCI1 Sensor State: OPEN / LATCHED (Normal if JCI1 header is unpopulated)" :
++		"JCI1 Sensor State: Closed / Clear";
++}
++
++static const struct sm_object chassis_status = SM_DECLARE_COMMENT({
++	.ui_name	= "JCI1 Sensor State",
++	.ui_helptext	= "Live PCH TCO2_STS INTRD_DET latch status on the 2-pin JCI1 header.",
++}, WITH_CALLBACK(chassis_status_update));
++
++static const struct sm_object chassis_intrusion = SM_DECLARE_ENUM({
++	.opt_name	= "chassis_intrusion",
++	.ui_name	= "Chassis Intrusion Detection (JCI1)",
++	.ui_helptext	= "Enable only when a normally-closed chassis switch is connected to"
++			  " JCI1. Logs an alert and sounds 3 warning beeps if opened.",
++	.default_value	= 0,
++	.values		= (const struct sm_enum_value[]) {
++		{ "Disabled (Default)", 0 },
++		{ "Enabled (Log & Warning Beep)", 1 },
++		{ "Reset Intrusion Latch", 2 },
++		SM_ENUM_VALUE_END
++	},
++});
++
++static struct sm_obj_form security = {
++	.ui_name = "Security",
++	.obj_list = (const struct sm_object *[]) {
++		&intel_tme,
++		&chassis_status,
++		&chassis_intrusion,
++		NULL
++	},
++};
++
++static struct sm_obj_form igpu = {
++	.ui_name = "Integrated Graphics",
++	.obj_list = (const struct sm_object *[]) {
++		&igd_enabled,
++		&igd_dvmt,
++		&igd_aperture,
++		NULL
++	},
++};
++
++static struct sm_obj_form *sm_root[] = {
++	&board_explorer,
++	&hardware_monitor,
++	&performance,
++	&memory,
++	&devices_leds,
++	&power,
++	&platform,
++	&igpu,
++	&security,
++	NULL
++};
++
++/* Keep the setup default in sync with Kconfig (8254 is wanted for S3 on this board) */
++static const struct cfr_default_override mb_cfr_overrides[] = {
++	CFR_OVERRIDE_BOOL("legacy_8254_timer", CONFIG(USE_LEGACY_8254_TIMER)),
++	CFR_OVERRIDE_END
++};
++
++void mb_cfr_setup_menu(struct lb_cfr *cfr_root)
++{
++	cfr_register_overrides(mb_cfr_overrides);
++	cfr_write_setup_menu(cfr_root, sm_root);
++}
++
++#else /* BOARD_MSI_MS7D98 (PRO B760-P WIFI DDR4) */
+ 
+ static const struct sm_object tdp_pl1_override = SM_DECLARE_NUMBER({
+ 	.opt_name       = "tdp_pl1_override",
+@@ -95,3 +1527,5 @@ void mb_cfr_setup_menu(struct lb_cfr *cfr_root)
+ {
+ 	cfr_write_setup_menu(cfr_root, sm_root);
+ }
++
++#endif
+diff --git a/src/mainboard/msi/ms7d98/hwmon_explorer.c b/src/mainboard/msi/ms7d98/hwmon_explorer.c
+new file mode 100644
+index 0000000000..eb0d77a1b7
+--- /dev/null
++++ b/src/mainboard/msi/ms7d98/hwmon_explorer.c
+@@ -0,0 +1,528 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++
++#include <cbmem.h>
++#include <commonlib/memory_info.h>
++#include <cpu/cpu.h>
++#include <cpu/x86/msr.h>
++#include <device/device.h>
++#include <device/mmio.h>
++#include <device/pci.h>
++#include <device/pci_def.h>
++#include <device/pci_ops.h>
++#include <intelblocks/msr.h>
++#include <soc/pci_devs.h>
++#include <stdio.h>
++#include <string.h>
++#include <superio/nuvoton/nct6687d/nct6687d_ec.h>
++#include <types.h>
++#include "hwmon_explorer.h"
++#include "oem_features.h"
++
++#define MS7D98_EC_BASE			0xa20
++#define IA32_PACKAGE_THERM_STATUS_MSR	0x1b1
++
++static void read_ec_temp_tenths(uint8_t idx, int *deg_c, int *half_c)
++{
++	const uint8_t hi = nct6687d_ec_read_page(MS7D98_EC_BASE, 1, (uint8_t)(2U * idx));
++	const uint8_t lo = nct6687d_ec_read_page(MS7D98_EC_BASE, 1, (uint8_t)(2U * idx + 1U));
++
++	*deg_c = (int)(int8_t)hi;
++	*half_c = (lo & 0x80U) ? 5 : 0;
++}
++
++static uint32_t read_ec_rail_mv(enum ms7d98_voltage_rail rail, uint8_t reg_hi)
++{
++	const uint8_t hi = nct6687d_ec_read_page(MS7D98_EC_BASE, 1, reg_hi);
++	const uint8_t lo = nct6687d_ec_read_page(MS7D98_EC_BASE, 1, (uint8_t)(reg_hi + 1U));
++
++	return ms7d98_scale_board_rail_mv(rail, hi, lo);
++}
++
++static void read_ec_fan(unsigned int fan_1based, uint16_t *rpm, unsigned int *pwm_pct)
++{
++	const uint8_t r_hi = (uint8_t)(0x40U + 2U * (fan_1based - 1U));
++	const uint8_t hi = nct6687d_ec_read_page(MS7D98_EC_BASE, 1, r_hi);
++	const uint8_t lo = nct6687d_ec_read_page(MS7D98_EC_BASE, 1, (uint8_t)(r_hi + 1U));
++	const uint8_t duty = nct6687d_ec_read_page(MS7D98_EC_BASE, 1,
++						   (uint8_t)(0x60U + (fan_1based - 1U)));
++
++	*rpm = (uint16_t)(((uint16_t)hi << 8) | lo);
++	*pwm_pct = ms7d98_ec_duty_to_pct(duty);
++}
++
++static void get_cpu_tjmax_and_dts(unsigned int *tjmax_out, unsigned int *throttle_c_out,
++				  int *pkg_dts_out)
++{
++	const msr_t targ = rdmsr(MSR_TEMPERATURE_TARGET);
++	const unsigned int tjmax = ((targ.lo >> 16) & 0xffU) ? ((targ.lo >> 16) & 0xffU) : 100U;
++	const unsigned int tcc_off = (targ.lo >> 24) & 0x3fU;
++	const msr_t pkg_sts = rdmsr(IA32_PACKAGE_THERM_STATUS_MSR);
++	const unsigned int readout = (pkg_sts.lo >> 16) & 0x7fU;
++
++	*tjmax_out = tjmax;
++	*throttle_c_out = (tcc_off < tjmax) ? (tjmax - tcc_off) : tjmax;
++	*pkg_dts_out = (int)tjmax - (int)readout;
++}
++
++void ms7d98_hwmon_cpu_temp_cb(struct sm_object *new)
++{
++	static char buf[112];
++	unsigned int tjmax = 100, throttle_c = 100;
++	int dts_c = 0, peci_c = 0, peci_half = 0;
++
++	get_cpu_tjmax_and_dts(&tjmax, &throttle_c, &dts_c);
++	read_ec_temp_tenths(0, &peci_c, &peci_half);
++
++	snprintf(buf, sizeof(buf),
++		 "CPU Temp: %d C (DTS) | %d.%d C (PECI) | Throttle Limit: %u C (TjMax %u C)",
++		 dts_c, peci_c, peci_half, throttle_c, tjmax);
++	new->sm_comment.ui_name = buf;
++}
++
++void ms7d98_hwmon_board_temps_cb(struct sm_object *new)
++{
++	static char buf[112];
++	int sys_c, sys_h, mos_c, mos_h, pch_c, pch_h, aux_c, aux_h;
++
++	read_ec_temp_tenths(1, &sys_c, &sys_h);
++	read_ec_temp_tenths(2, &mos_c, &mos_h);
++	read_ec_temp_tenths(3, &pch_c, &pch_h);
++	read_ec_temp_tenths(4, &aux_c, &aux_h);
++
++	snprintf(buf, sizeof(buf),
++		 "Board Temps: System %d.%d C | VRM/MOS %d.%d C | PCH %d.%d C | Aux %d.%d C",
++		 sys_c, sys_h, mos_c, mos_h, pch_c, pch_h, aux_c, aux_h);
++	new->sm_comment.ui_name = buf;
++}
++
++void ms7d98_hwmon_volt_core_cb(struct sm_object *new)
++{
++	static char buf[112];
++	const uint32_t vcore_mv = read_ec_rail_mv(MS7D98_RAIL_VCORE, 0x24);
++	const uint32_t cpusa_mv = read_ec_rail_mv(MS7D98_RAIL_CPUSA, 0x2c);
++	const uint32_t dram_mv = read_ec_rail_mv(MS7D98_RAIL_DRAM, 0x28);
++
++	snprintf(buf, sizeof(buf),
++		 "Core & DRAM Voltages: CPU Vcore %u.%03u V | CPU SA %u.%03u V | DRAM %u.%03u V",
++		 vcore_mv / 1000U, vcore_mv % 1000U,
++		 cpusa_mv / 1000U, cpusa_mv % 1000U,
++		 dram_mv / 1000U, dram_mv % 1000U);
++	new->sm_comment.ui_name = buf;
++}
++
++void ms7d98_hwmon_volt_psu_cb(struct sm_object *new)
++{
++	static char buf[112];
++	const uint32_t v12_mv = read_ec_rail_mv(MS7D98_RAIL_12V, 0x20);
++	const uint32_t v5_mv = read_ec_rail_mv(MS7D98_RAIL_5V, 0x22);
++	const uint32_t v33_mv = read_ec_rail_mv(MS7D98_RAIL_3V3, 0x30);
++
++	snprintf(buf, sizeof(buf),
++		 "PSU Power Rails: +12V: %u.%03u V | +5V: %u.%03u V | +3.3V (VCC): %u.%03u V",
++		 v12_mv / 1000U, v12_mv % 1000U,
++		 v5_mv / 1000U, v5_mv % 1000U,
++		 v33_mv / 1000U, v33_mv % 1000U);
++	new->sm_comment.ui_name = buf;
++}
++
++void ms7d98_hwmon_fan_cpu_pump_cb(struct sm_object *new)
++{
++	static char buf[112];
++	uint16_t cpu_rpm = 0, pump_rpm = 0;
++	unsigned int cpu_pwm = 0, pump_pwm = 0;
++
++	read_ec_fan(1, &cpu_rpm, &cpu_pwm);
++	read_ec_fan(2, &pump_rpm, &pump_pwm);
++
++	snprintf(buf, sizeof(buf),
++		 "CPU & Pump Headers: CPU_FAN1 %u RPM (%u%%) | PUMP_FAN1 %u RPM (%u%%)",
++		 cpu_rpm, cpu_pwm, pump_rpm, pump_pwm);
++	new->sm_comment.ui_name = buf;
++}
++
++void ms7d98_hwmon_fan_sys1_3_cb(struct sm_object *new)
++{
++	static char buf[120];
++	uint16_t r1 = 0, r2 = 0, r3 = 0;
++	unsigned int p1 = 0, p2 = 0, p3 = 0;
++
++	read_ec_fan(3, &r1, &p1);
++	read_ec_fan(4, &r2, &p2);
++	read_ec_fan(5, &r3, &p3);
++
++	snprintf(buf, sizeof(buf),
++		 "Chassis Fans 1-3: SYS_FAN1 %u RPM (%u%%) | SYS_FAN2 %u RPM (%u%%) | "
++		 "SYS_FAN3 %u RPM (%u%%)",
++		 r1, p1, r2, p2, r3, p3);
++	new->sm_comment.ui_name = buf;
++}
++
++void ms7d98_hwmon_fan_sys4_5_cb(struct sm_object *new)
++{
++	static char buf[112];
++	uint16_t r4 = 0, r5 = 0;
++	unsigned int p4 = 0, p5 = 0;
++
++	read_ec_fan(6, &r4, &p4);
++	read_ec_fan(7, &r5, &p5);
++
++	snprintf(buf, sizeof(buf),
++		 "Chassis Fans 4-5: SYS_FAN4 %u RPM (%u%%) | SYS_FAN5 %u RPM (%u%%)",
++		 r4, p4, r5, p5);
++	new->sm_comment.ui_name = buf;
++}
++
++static void read_cpu_brand(char *out, size_t out_len)
++{
++	uint32_t regs[12];
++	char raw[49];
++	const char *p;
++
++	if (cpuid_eax(0x80000000U) < 0x80000004U) {
++		snprintf(out, out_len, "Intel LGA1700 Processor");
++		return;
++	}
++
++	for (uint32_t i = 0; i < 3; i++) {
++		struct cpuid_result r = cpuid(0x80000002U + i);
++
++		regs[i * 4 + 0] = r.eax;
++		regs[i * 4 + 1] = r.ebx;
++		regs[i * 4 + 2] = r.ecx;
++		regs[i * 4 + 3] = r.edx;
++	}
++	memcpy(raw, regs, 48);
++	raw[48] = '\0';
++
++	p = raw;
++	while (*p == ' ')
++		p++;
++	snprintf(out, out_len, "%s", p);
++}
++
++void ms7d98_explorer_cpu_cb(struct sm_object *new)
++{
++	static char buf[120];
++	char brand[52];
++	uint32_t fms;
++	msr_t ucode;
++
++	read_cpu_brand(brand, sizeof(brand));
++	fms = cpuid_eax(1);
++	ucode = rdmsr(IA32_BIOS_SIGN_ID);
++
++	snprintf(buf, sizeof(buf), "CPU: %s (CPUID 0x%06x, uCode 0x%x)",
++		 brand, fms, ucode.hi);
++	new->sm_comment.ui_name = buf;
++}
++
++void ms7d98_explorer_power_cb(struct sm_object *new)
++{
++	static char buf[120];
++	unsigned int threads = 0;
++	struct device *cpu = NULL;
++	msr_t lim, perf;
++	unsigned int pl1_w, pl2_w, ratio;
++
++	while ((cpu = dev_find_path(cpu, DEVICE_PATH_APIC)) != NULL) {
++		if (cpu->enabled)
++			threads++;
++	}
++
++	lim = rdmsr(MSR_PKG_POWER_LIMIT);
++	pl1_w = (lim.lo & PKG_POWER_LIMIT_MASK) / 8U;
++	pl2_w = (lim.hi & PKG_POWER_LIMIT_MASK) / 8U;
++	perf = rdmsr(IA32_PERF_STATUS);
++	ratio = (perf.lo >> 8) & 0xffU;
++
++	snprintf(buf, sizeof(buf),
++		 "CPU Topology & Limits: %u Threads | PL1 %u W / PL2 %u W | Boot Ratio %ux (%u00 MHz)",
++		 threads, pl1_w, pl2_w, ratio, ratio);
++	new->sm_comment.ui_name = buf;
++}
++
++static uint8_t dimm_phys_channel(const struct dimm_info *d)
++{
++	return d->ctrlr_num ? d->ctrlr_num : d->channel_num;
++}
++
++static const struct dimm_info *find_slot_dimm(const struct memory_info *mi,
++					      uint8_t ch, uint8_t dimm)
++{
++	if (!mi)
++		return NULL;
++	for (uint8_t i = 0; i < mi->dimm_cnt && i < DIMM_INFO_TOTAL; i++) {
++		const struct dimm_info *d = &mi->dimm[i];
++
++		if (d->dimm_size > 0 && dimm_phys_channel(d) == ch && d->dimm_num == dimm)
++			return d;
++	}
++	return NULL;
++}
++
++void ms7d98_explorer_mem_summary_cb(struct sm_object *new)
++{
++	static char buf[120];
++	const struct memory_info *mi = cbmem_find(CBMEM_ID_MEMINFO);
++	uint32_t total_mib = 0;
++	uint16_t speed_mts = 0, max_mts = 0, vdd_mv = 0;
++	bool ch_present[2] = { false, false };
++
++	if (!mi || mi->dimm_cnt == 0) {
++		new->sm_comment.ui_name = "Memory-Z Summary: CBMEM memory_info unavailable";
++		return;
++	}
++
++	for (uint8_t i = 0; i < mi->dimm_cnt && i < DIMM_INFO_TOTAL; i++) {
++		const struct dimm_info *d = &mi->dimm[i];
++		uint8_t pch;
++
++		if (!d->dimm_size)
++			continue;
++		total_mib += d->dimm_size;
++		pch = dimm_phys_channel(d);
++		if (pch < 2)
++			ch_present[pch] = true;
++		if (d->configured_speed_mts)
++			speed_mts = d->configured_speed_mts;
++		else if (d->ddr_frequency)
++			speed_mts = d->ddr_frequency;
++		if (d->max_speed_mts > max_mts)
++			max_mts = d->max_speed_mts;
++		if (d->vdd_voltage)
++			vdd_mv = d->vdd_voltage;
++	}
++
++	snprintf(buf, sizeof(buf),
++		 "Memory-Z Total: %u GiB DDR5 @ %u MT/s (%s-Channel, Max SPD %u MT/s, VDD %u mV)",
++		 total_mib / 1024U, speed_mts,
++		 (ch_present[0] && ch_present[1]) ? "Dual" : "Single",
++		 max_mts, vdd_mv);
++	new->sm_comment.ui_name = buf;
++}
++
++static void format_dimm_slot(char *buf, size_t len, const char *slot_name,
++			     uint8_t ch, uint8_t dimm)
++{
++	const struct memory_info *mi = cbmem_find(CBMEM_ID_MEMINFO);
++	const struct dimm_info *d = find_slot_dimm(mi, ch, dimm);
++	const char ch_letter = (ch == 0) ? 'A' : 'B';
++	char part[DIMM_INFO_PART_NUMBER_SIZE];
++	const char *p;
++	uint16_t mts;
++
++	if (!d) {
++		snprintf(buf, len, "%s (Ch%c D%u): Empty", slot_name, ch_letter, dimm);
++		return;
++	}
++
++	memcpy(part, d->module_part_number, sizeof(part));
++	part[sizeof(part) - 1] = '\0';
++	for (int i = (int)strlen(part) - 1; i >= 0 && part[i] == ' '; i--)
++		part[i] = '\0';
++	p = part;
++	while (*p == ' ')
++		p++;
++
++	mts = d->configured_speed_mts ? d->configured_speed_mts : d->ddr_frequency;
++	snprintf(buf, len, "%s (Ch%c D%u): %u GiB DDR5-%u (%uR, %s, %u mV)",
++		 slot_name, ch_letter, dimm, d->dimm_size / 1024U, mts,
++		 d->rank_per_dimm ? d->rank_per_dimm : 1U,
++		 *p ? p : "DDR5 Module", d->vdd_voltage);
++}
++
++void ms7d98_explorer_dimm_a1_cb(struct sm_object *new)
++{
++	static char buf[112];
++
++	format_dimm_slot(buf, sizeof(buf), "DIMMA1", 0, 0);
++	new->sm_comment.ui_name = buf;
++}
++
++void ms7d98_explorer_dimm_a2_cb(struct sm_object *new)
++{
++	static char buf[112];
++
++	format_dimm_slot(buf, sizeof(buf), "DIMMA2", 0, 1);
++	new->sm_comment.ui_name = buf;
++}
++
++void ms7d98_explorer_dimm_b1_cb(struct sm_object *new)
++{
++	static char buf[112];
++
++	format_dimm_slot(buf, sizeof(buf), "DIMMB1", 1, 0);
++	new->sm_comment.ui_name = buf;
++}
++
++void ms7d98_explorer_dimm_b2_cb(struct sm_object *new)
++{
++	static char buf[112];
++
++	format_dimm_slot(buf, sizeof(buf), "DIMMB2", 1, 1);
++	new->sm_comment.ui_name = buf;
++}
++
++static const char *pci_class_short(uint8_t base_class, uint8_t sub_class)
++{
++	switch (base_class) {
++	case 0x01:
++		return (sub_class == 0x08) ? "NVMe" : "Storage";
++	case 0x02:
++		return (sub_class == 0x80) ? "Wi-Fi" : "NIC";
++	case 0x03:
++		return "GPU";
++	case 0x04:
++		return "Audio";
++	case 0x0c:
++		return "USB/Serial";
++	default:
++		return "PCIe";
++	}
++}
++
++static void describe_rp_slot(char *out, size_t out_len, unsigned int rp_devfn)
++{
++	const struct device *rp = pcidev_path_on_root(rp_devfn);
++	const struct device *ep;
++	size_t cap;
++	uint16_t lnksta, vid, did;
++	unsigned int gen, width;
++	uint8_t cls, sub;
++
++	if (!rp || !rp->enabled || pci_read_config16(rp, PCI_VENDOR_ID) == 0xffff) {
++		snprintf(out, out_len, "Empty");
++		return;
++	}
++
++	cap = pci_find_capability(rp, PCI_CAP_ID_PCIE);
++	lnksta = cap ? pci_read_config16(rp, cap + PCI_EXP_LNKSTA) : 0;
++	if (!(lnksta & PCI_EXP_LNKSTA_DLLLA)) {
++		snprintf(out, out_len, "Empty");
++		return;
++	}
++
++	gen = lnksta & 0xfU;
++	width = (lnksta >> 4) & 0x3fU;
++	ep = rp->downstream ? rp->downstream->children : NULL;
++
++	if (!ep || pci_read_config16(ep, PCI_VENDOR_ID) == 0xffff) {
++		snprintf(out, out_len, "Gen%u x%u", gen, width);
++		return;
++	}
++
++	vid = pci_read_config16(ep, PCI_VENDOR_ID);
++	did = pci_read_config16(ep, PCI_DEVICE_ID);
++	cls = pci_read_config8(ep, PCI_CLASS_DEVICE + 1);
++	sub = pci_read_config8(ep, PCI_CLASS_DEVICE);
++
++	snprintf(out, out_len, "Gen%u x%u [%s %04x:%04x]",
++		 gen, width, pci_class_short(cls, sub), vid, did);
++}
++
++void ms7d98_explorer_pcie1_cb(struct sm_object *new)
++{
++	static char buf[112];
++	char desc[64];
++
++	describe_rp_slot(desc, sizeof(desc), SA_DEVFN_CPU_PCIE1_0);
++	snprintf(buf, sizeof(buf), "PCI_E1 (CPU Primary x16 Slot): %s", desc);
++	new->sm_comment.ui_name = buf;
++}
++
++void ms7d98_explorer_m2_nvme_cb(struct sm_object *new)
++{
++	static char buf[120];
++	char m2_1[48], m2_2[48];
++
++	describe_rp_slot(m2_1, sizeof(m2_1), SA_DEVFN_CPU_PCIE6_0);
++	describe_rp_slot(m2_2, sizeof(m2_2), PCH_DEVFN_PCIE25);
++	snprintf(buf, sizeof(buf), "M.2 NVMe Slots: M2_1 (CPU) %s | M2_2 (PCH) %s",
++		 m2_1, m2_2);
++	new->sm_comment.ui_name = buf;
++}
++
++void ms7d98_explorer_pch_slots_cb(struct sm_object *new)
++{
++	static char buf[192];
++	char e3[40], e2[40], e4[40], e5[40];
++
++	describe_rp_slot(e3, sizeof(e3), PCH_DEVFN_PCIE5);
++	describe_rp_slot(e2, sizeof(e2), PCH_DEVFN_PCIE2);
++	describe_rp_slot(e4, sizeof(e4), PCH_DEVFN_PCIE3);
++	describe_rp_slot(e5, sizeof(e5), PCH_DEVFN_PCIE4);
++	snprintf(buf, sizeof(buf), "PCH Slots: PCI_E3 %s | E2 %s | E4 %s | E5 %s",
++		 e3, e2, e4, e5);
++	new->sm_comment.ui_name = buf;
++}
++
++void ms7d98_explorer_onboard_cb(struct sm_object *new)
++{
++	static char buf[192];
++	char lan[44], wifi[44];
++	bool hda, vmd;
++
++	describe_rp_slot(lan, sizeof(lan), PCH_DEVFN_PCIE1);
++	describe_rp_slot(wifi, sizeof(wifi), PCH_DEVFN_PCIE9);
++	if (strcmp(wifi, "Empty") == 0)
++		describe_rp_slot(wifi, sizeof(wifi), PCH_DEVFN_PCIE15);
++
++	hda = is_devfn_enabled(PCH_DEVFN_HDA);
++	vmd = is_devfn_enabled(SA_DEVFN_VMD);
++
++	snprintf(buf, sizeof(buf),
++		 "Onboard I/O: 2.5GbE %s | M2_3 %s | Audio %s | VMD %s",
++		 lan, wifi, hda ? "On" : "Off", vmd ? "RAID On" : "Off (AHCI/NVMe)");
++	new->sm_comment.ui_name = buf;
++}
++
++static const char *probe_sata_port_speed(uintptr_t abar, unsigned int port)
++{
++	uint32_t ssts;
++
++	if (!abar)
++		return "Off";
++	ssts = read32p(abar + 0x100U + port * 0x80U + 0x28U);
++	if ((ssts & 0x0fU) != 0x03U)
++		return "Empty";
++	switch ((ssts >> 4) & 0x0fU) {
++	case 3:
++		return "6Gb/s";
++	case 2:
++		return "3Gb/s";
++	case 1:
++		return "1.5Gb/s";
++	default:
++		return "Link";
++	}
++}
++
++void ms7d98_explorer_sata_cb(struct sm_object *new)
++{
++	static char buf[120];
++	const struct device *sata = pcidev_path_on_root(PCH_DEVFN_SATA);
++	uint16_t cmd;
++	uint32_t bar5;
++	uintptr_t abar;
++
++	if (!sata || !sata->enabled || pci_read_config16(sata, PCI_VENDOR_ID) == 0xffff) {
++		new->sm_comment.ui_name =
++			is_devfn_enabled(SA_DEVFN_VMD) ?
++			"SATA Ports (SATA5..SATA8): Mapped under Intel VMD RAID Controller" :
++			"SATA Ports (SATA5..SATA8): Controller Disabled";
++		return;
++	}
++
++	cmd = pci_read_config16(sata, PCI_COMMAND);
++	bar5 = pci_read_config32(sata, PCI_BASE_ADDRESS_5) & ~0x0fU;
++	abar = ((cmd & PCI_COMMAND_MEMORY) && bar5 && bar5 != 0xfffffff0U) ?
++	       (uintptr_t)bar5 : 0;
++
++	snprintf(buf, sizeof(buf),
++		 "SATA Ports: SATA5 %s | SATA6 %s | SATA7 %s | SATA8 %s",
++		 probe_sata_port_speed(abar, 4),
++		 probe_sata_port_speed(abar, 5),
++		 probe_sata_port_speed(abar, 6),
++		 probe_sata_port_speed(abar, 7));
++	new->sm_comment.ui_name = buf;
++}
+diff --git a/src/mainboard/msi/ms7d98/hwmon_explorer.h b/src/mainboard/msi/ms7d98/hwmon_explorer.h
+new file mode 100644
+index 0000000000..760561cded
+--- /dev/null
++++ b/src/mainboard/msi/ms7d98/hwmon_explorer.h
+@@ -0,0 +1,31 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++
++#ifndef MSI_MS7D98_HWMON_EXPLORER_H
++#define MSI_MS7D98_HWMON_EXPLORER_H
++
++#include <drivers/option/cfr_frontend.h>
++
++/* Live Hardware Monitor callbacks (NCT6687D-W EC @ 0xa20 + CPU MSRs) */
++void ms7d98_hwmon_cpu_temp_cb(struct sm_object *new);
++void ms7d98_hwmon_board_temps_cb(struct sm_object *new);
++void ms7d98_hwmon_volt_core_cb(struct sm_object *new);
++void ms7d98_hwmon_volt_psu_cb(struct sm_object *new);
++void ms7d98_hwmon_fan_cpu_pump_cb(struct sm_object *new);
++void ms7d98_hwmon_fan_sys1_3_cb(struct sm_object *new);
++void ms7d98_hwmon_fan_sys4_5_cb(struct sm_object *new);
++
++/* Live Board Explorer & Memory-Z callbacks */
++void ms7d98_explorer_cpu_cb(struct sm_object *new);
++void ms7d98_explorer_power_cb(struct sm_object *new);
++void ms7d98_explorer_mem_summary_cb(struct sm_object *new);
++void ms7d98_explorer_dimm_a1_cb(struct sm_object *new);
++void ms7d98_explorer_dimm_a2_cb(struct sm_object *new);
++void ms7d98_explorer_dimm_b1_cb(struct sm_object *new);
++void ms7d98_explorer_dimm_b2_cb(struct sm_object *new);
++void ms7d98_explorer_pcie1_cb(struct sm_object *new);
++void ms7d98_explorer_m2_nvme_cb(struct sm_object *new);
++void ms7d98_explorer_pch_slots_cb(struct sm_object *new);
++void ms7d98_explorer_onboard_cb(struct sm_object *new);
++void ms7d98_explorer_sata_cb(struct sm_object *new);
++
++#endif /* MSI_MS7D98_HWMON_EXPLORER_H */
+diff --git a/src/mainboard/msi/ms7d98/mem_options.c b/src/mainboard/msi/ms7d98/mem_options.c
+new file mode 100644
+index 0000000000..9176d6081c
+--- /dev/null
++++ b/src/mainboard/msi/ms7d98/mem_options.c
+@@ -0,0 +1,327 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++
++#include <console/console.h>
++#include <intelblocks/pmclib.h>
++#include <option.h>
++#include <soc/pm.h>
++#include <soc/romstage.h>
++#include <string.h>
++#include <types.h>
++#include "mem_options.h"
++#include "mem_recovery.h"
++#include "oem_features.h"
++
++enum {
++	PROFILE_JEDEC = 0,
++	PROFILE_CUSTOM = 1,
++	PROFILE_XMP1 = 2,
++	PROFILE_XMP2 = 3,
++};
++
++struct mem_options {
++	uint32_t try_it;
++	uint32_t profile;
++	uint32_t max_freq;
++	uint32_t safe_training;
++	uint32_t sagv_off;
++	uint32_t gear;
++	uint32_t nmode;
++	uint32_t no_power_down;
++	uint32_t vdd_mv;
++	uint32_t vddq_mv;
++	uint32_t vpp_mv;
++	uint32_t rmt;
++	uint32_t train_trace;
++	uint32_t tcl;
++	uint32_t trcd_trp;
++	uint32_t tras;
++	uint32_t trfc;
++	uint32_t trefi;
++	uint32_t tcwl;
++	uint32_t tfaw;
++	uint32_t twr;
++	uint32_t trrd;
++	uint32_t trtp;
++	uint32_t twtr;
++	uint32_t trfcpb;
++	uint32_t trfc2;
++	uint32_t trfc4;
++	uint32_t trrd_l;
++	uint32_t trrd_s;
++	uint32_t twtr_l;
++	uint32_t twtr_s;
++	uint32_t cpu_oc_tag;
++	uint32_t retry;
++};
++
++static uint32_t fnv1a(uint32_t hash, const void *data, size_t len)
++{
++	const uint8_t *p = data;
++
++	while (len--)
++		hash = (hash ^ *p++) * 16777619U;
++
++	return hash;
++}
++
++static uint32_t get_ranged(const char *name, uint32_t min, uint32_t max)
++{
++	const uint32_t val = get_uint_option(name, 0);
++
++	if (!val)
++		return 0;
++
++	if (val < min || val > max) {
++		printk(BIOS_WARNING, "MEM: ignoring %s=%u\n", name, val);
++		return 0;
++	}
++
++	return val;
++}
++
++static uint32_t read_cpu_oc_watchdog_tag(void)
++{
++	const uint32_t lite = get_uint_option("cpu_lite_load", 0);
++	const uint32_t vals[] = {
++		lite,
++		(lite == MS7D98_LITE_LOAD_CUSTOM) ? get_uint_option("cpu_ac_loadline", 0) : 0U,
++		(lite == MS7D98_LITE_LOAD_CUSTOM) ? get_uint_option("cpu_dc_loadline", 0) : 0U,
++		get_uint_option("cpu_vcore_offset", 0),
++		get_uint_option("cpu_ia_cep", 0),
++		!get_uint_option("cpu_uvp", 1),
++		get_uint_option("cpu_vr_vlimit_mv", 0),
++		get_uint_option("active_p_cores", 0),
++		get_uint_option("active_e_cores", 0xff) != 0xff ?
++			(get_uint_option("active_e_cores", 0xff) + 1U) : 0U,
++	};
++	bool any = false;
++	uint32_t h;
++
++	for (size_t i = 0; i < ARRAY_SIZE(vals); i++) {
++		if (vals[i] != 0) {
++			any = true;
++			break;
++		}
++	}
++	if (!any)
++		return 0;
++
++	h = fnv1a(2166136261U, vals, sizeof(vals));
++	return h ? h : 1U;
++}
++
++static void read_options(struct mem_options *o)
++{
++	struct ms7d98_ddr5_preset preset;
++
++	memset(o, 0, sizeof(*o));
++
++	o->try_it = get_ranged("mem_try_it", 1, MS7D98_TRY_IT_MAX);
++	o->profile = get_ranged("mem_profile", PROFILE_CUSTOM, PROFILE_XMP2);
++	o->max_freq = get_ranged("mem_max_freq", 3200, 6800);
++	o->safe_training = get_ranged("mem_safe_training", 1, 1);
++	o->sagv_off = !get_uint_option("mem_sagv", 1);
++	o->gear = get_ranged("mem_gear", 2, 4);
++	if (o->gear == 3)
++		o->gear = 0;
++	o->nmode = get_ranged("mem_nmode", 1, 2);
++	o->no_power_down = get_ranged("mem_no_power_down", 1, 1);
++	o->vdd_mv = get_ranged("mem_vdd_mv", 1100, 1435);
++	o->vddq_mv = get_ranged("mem_vddq_mv", 1100, 1435);
++	o->vpp_mv = get_ranged("mem_vpp_mv", 1800, 1950);
++	o->rmt = get_ranged("mem_rmt", 1, 1);
++	o->train_trace = get_ranged("mem_train_trace", 1, 1);
++	o->cpu_oc_tag = read_cpu_oc_watchdog_tag();
++	o->retry = get_uint_option("mem_retry", 0);
++
++	if (ms7d98_get_mem_try_it_preset(o->try_it, &preset)) {
++		o->profile = PROFILE_CUSTOM;
++		if (!o->max_freq || o->max_freq > preset.freq_mts)
++			o->max_freq = preset.freq_mts;
++		if (!o->vdd_mv)
++			o->vdd_mv = preset.vdd_mv;
++		if (!o->vddq_mv)
++			o->vddq_mv = preset.vdd_mv;
++		if (!o->nmode)
++			o->nmode = preset.nmode;
++		o->tcl = preset.tcl;
++		o->trcd_trp = preset.trcd_trp;
++		o->tras = preset.tras;
++		o->tcwl = preset.tcwl;
++		return;
++	}
++
++	if (o->profile != PROFILE_CUSTOM)
++		return;
++
++	o->tcl = get_ranged("mem_tcl", 22, 64);
++	o->trcd_trp = get_ranged("mem_trcd_trp", 22, 63);
++	o->tras = get_ranged("mem_tras", 32, 128);
++	o->trfc = get_ranged("mem_trfc", 100, 1023);
++	o->trefi = get_ranged("mem_trefi", 1000, 65535);
++	o->tcwl = get_ranged("mem_tcwl", 20, 64);
++	o->tfaw = get_ranged("mem_tfaw", 16, 63);
++	o->twr = get_ranged("mem_twr", 10, 40);
++	o->trrd = get_ranged("mem_trrd", 4, 15);
++	o->trtp = get_ranged("mem_trtp", 4, 15);
++	o->twtr = get_ranged("mem_twtr", 4, 28);
++	o->trfcpb = get_ranged("mem_trfcpb", 60, 65535);
++	o->trfc2 = get_ranged("mem_trfc2", 60, 65535);
++	o->trfc4 = get_ranged("mem_trfc4", 60, 65535);
++	o->trrd_l = get_ranged("mem_trrd_l", 4, 80);
++	o->trrd_s = get_ranged("mem_trrd_s", 4, 80);
++	o->twtr_l = get_ranged("mem_twtr_l", 4, 127);
++	o->twtr_s = get_ranged("mem_twtr_s", 4, 50);
++}
++
++static uint16_t config_hash(const struct mem_options *o, const FSP_M_CONFIG *m_cfg)
++{
++	const uint32_t spd[] = {
++		m_cfg->MemorySpdPtr000,
++		m_cfg->MemorySpdPtr001,
++		m_cfg->MemorySpdPtr100,
++		m_cfg->MemorySpdPtr101,
++	};
++	uint32_t hash = fnv1a(2166136261U, o, sizeof(*o));
++
++	for (size_t i = 0; i < ARRAY_SIZE(spd); i++) {
++		const uint8_t present = spd[i] != 0;
++
++		hash = fnv1a(hash, &present, sizeof(present));
++		if (present)
++			hash = fnv1a(hash, (const void *)(uintptr_t)spd[i],
++				     m_cfg->MemorySpdDataLen);
++	}
++
++	return (hash >> 16) ^ (hash & 0xffff);
++}
++
++static bool is_custom(const struct mem_options *o)
++{
++	struct mem_options def = {
++		.train_trace = o->train_trace,
++		.retry = o->retry,
++	};
++
++	return memcmp(o, &def, sizeof(def)) != 0;
++}
++
++static void recovery_options(struct mem_options *o, enum mem_level level)
++{
++	const bool last_resort = level == MEM_LEVEL_LAST_RESORT;
++
++	*o = (struct mem_options) {
++		.max_freq = last_resort ? 3200 : 3600,
++		.safe_training = 1,
++		.sagv_off = 1,
++		.gear = last_resort ? 4 : 0,
++		.nmode = 2,
++		.no_power_down = 1,
++		.rmt = 0,
++		.train_trace = o->train_trace,
++	};
++}
++
++static void fill_upds(FSP_M_CONFIG *m_cfg, const struct mem_options *o)
++{
++	m_cfg->SpdProfileSelected = o->profile;
++	if (o->profile != PROFILE_JEDEC)
++		m_cfg->OCSafeMode = 1;
++
++	if (o->max_freq) {
++		m_cfg->DdrFreqLimit = o->max_freq;
++		m_cfg->DdrSpeedControl = 1;
++	}
++	if (o->safe_training) {
++		m_cfg->MrcSafeConfig = 1;
++		m_cfg->SafeMode = 1;
++	}
++	if (o->sagv_off) {
++		m_cfg->SaGv = 0;
++		m_cfg->GearRatio = o->gear;
++	}
++	if (o->nmode)
++		m_cfg->NModeSupport = o->nmode;
++	if (o->no_power_down)
++		m_cfg->PowerDownMode = 0;
++	if (o->vdd_mv)
++		m_cfg->VddVoltage = o->vdd_mv;
++	if (o->vddq_mv || o->vdd_mv)
++		m_cfg->VddqVoltage = o->vddq_mv ? o->vddq_mv : o->vdd_mv;
++	if (o->vpp_mv)
++		m_cfg->VppVoltage = o->vpp_mv;
++	if (o->rmt)
++		m_cfg->RMT = 1;
++	if (o->train_trace)
++		m_cfg->TrainTrace = 1;
++
++	if (o->profile != PROFILE_CUSTOM)
++		return;
++
++	m_cfg->tCL = o->tcl;
++	m_cfg->tRCDtRP = o->trcd_trp;
++	m_cfg->tRAS = o->tras;
++	m_cfg->tRFC = o->trfc;
++	m_cfg->tREFI = o->trefi;
++	m_cfg->tCWL = o->tcwl;
++	m_cfg->tFAW = o->tfaw;
++	m_cfg->tWR = o->twr;
++	m_cfg->tRRD = o->trrd;
++	m_cfg->tRTP = o->trtp;
++	m_cfg->tWTR = o->twtr;
++	m_cfg->tRFCpb = o->trfcpb;
++	m_cfg->tRFC2 = o->trfc2;
++	m_cfg->tRFC4 = o->trfc4;
++	m_cfg->tRRD_L = o->trrd_l;
++	m_cfg->tRRD_S = o->trrd_s;
++	m_cfg->tWTR_L = o->twtr_l;
++	m_cfg->tWTR_S = o->twtr_s;
++}
++
++void mem_options_apply(FSPM_UPD *mupd)
++{
++	static const char *const level_names[] = {
++		[MEM_LEVEL_USER] = "setup menu",
++		[MEM_LEVEL_SAFE] = "RECOVERY (safe)",
++		[MEM_LEVEL_LAST_RESORT] = "RECOVERY (last resort)",
++	};
++	FSP_M_CONFIG *m_cfg = &mupd->FspmConfig;
++	FSPM_ARCH_UPD *arch_upd = &mupd->FspmArchUpd;
++	const bool s3wake = arch_upd->BootMode == FSP_BOOT_ON_S3_RESUME;
++	struct mem_attempt attempt = { .level = MEM_LEVEL_USER };
++	struct mem_options opts;
++
++	read_options(&opts);
++
++	if (!get_uint_option("mem_recovery", 1)) {
++		if (!s3wake)
++			mem_recovery_clear();
++	} else if (s3wake) {
++		attempt.level = mem_recovery_level();
++	} else {
++		const bool rtc_lost = pmc_get_power_state()->gen_pmcon_b & RTC_BATTERY_DEAD;
++
++		attempt = mem_recovery_begin(config_hash(&opts, m_cfg), is_custom(&opts),
++					     rtc_lost);
++	}
++
++	if (attempt.level != MEM_LEVEL_USER)
++		recovery_options(&opts, attempt.level);
++
++	fill_upds(m_cfg, &opts);
++
++	if (!s3wake && (attempt.retrain || !get_uint_option("mem_fast_boot", 1))) {
++		m_cfg->MrcFastBoot = 0;
++		arch_upd->NvsBufferPtr = 0;
++		arch_upd->BootMode = FSP_BOOT_WITH_FULL_CONFIGURATION;
++	}
++
++	printk(BIOS_INFO,
++	       "MEM: using %s: try_it %u, profile %u, limit %u MT/s, SaGv %u, gear %u, %uN, "
++	       "VDD %u mV, VDDQ %u mV, VPP %u mV, RMT %u, Trace %u%s\n",
++	       level_names[attempt.level], opts.try_it, m_cfg->SpdProfileSelected,
++	       m_cfg->DdrFreqLimit, m_cfg->SaGv, m_cfg->GearRatio, m_cfg->NModeSupport,
++	       m_cfg->VddVoltage, m_cfg->VddqVoltage, m_cfg->VppVoltage,
++	       m_cfg->RMT, m_cfg->TrainTrace,
++	       arch_upd->NvsBufferPtr ? "" : ", full training");
++}
+diff --git a/src/mainboard/msi/ms7d98/mem_options.h b/src/mainboard/msi/ms7d98/mem_options.h
+new file mode 100644
+index 0000000000..3fb8ead453
+--- /dev/null
++++ b/src/mainboard/msi/ms7d98/mem_options.h
+@@ -0,0 +1,11 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++
++#ifndef MAINBOARD_MSI_MS7D98_MEM_OPTIONS_H
++#define MAINBOARD_MSI_MS7D98_MEM_OPTIONS_H
++
++#include <fsp/api.h>
++
++/* Apply the setup menu's memory options and failure recovery to the FSP-M UPDs */
++void mem_options_apply(FSPM_UPD *mupd);
++
++#endif /* MAINBOARD_MSI_MS7D98_MEM_OPTIONS_H */
+diff --git a/src/mainboard/msi/ms7d98/mem_recovery.c b/src/mainboard/msi/ms7d98/mem_recovery.c
+new file mode 100644
+index 0000000000..60a9c5f8dd
+--- /dev/null
++++ b/src/mainboard/msi/ms7d98/mem_recovery.c
+@@ -0,0 +1,169 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++
++#include <cf9_reset.h>
++#include <pc80/mc146818rtc.h>
++#include <types.h>
++#include "mem_recovery.h"
++#include "peg_speed.h"
++
++/* Upper CMOS bank, not used by anything else on this board */
++#define STATE_CMOS_BASE		0xf0
++#define STATE_MAGIC		0x5a
++
++struct mem_state {
++	uint8_t magic;
++	uint8_t pending;
++	uint8_t level;
++	uint8_t fails;
++	uint8_t resets;
++	uint8_t trained_level;
++	uint16_t hash;		/* settings of the current attempt */
++	uint16_t trained_hash;	/* settings of the last successful boot */
++	uint8_t rtc_lost;	/* loss already handled, chipset status may be sticky */
++	uint8_t checksum;
++} __packed;
++
++_Static_assert(STATE_CMOS_BASE + sizeof(struct mem_state) <= 0x100, "CMOS state too big");
++
++static uint8_t state_checksum(const struct mem_state *st)
++{
++	const uint8_t *p = (const uint8_t *)st;
++	uint8_t sum = 0xa5;
++
++	for (size_t i = 0; i < offsetof(struct mem_state, checksum); i++)
++		sum = (uint8_t)((sum << 1) | (sum >> 7)) ^ p[i];
++
++	return sum;
++}
++
++static bool state_load(struct mem_state *st)
++{
++	uint8_t *p = (uint8_t *)st;
++
++	for (size_t i = 0; i < sizeof(*st); i++)
++		p[i] = cmos_read(STATE_CMOS_BASE + i);
++
++	if (st->magic == STATE_MAGIC && st->checksum == state_checksum(st) &&
++	    st->level <= MEM_LEVEL_LAST_RESORT)
++		return true;
++
++	*st = (struct mem_state) { .magic = STATE_MAGIC };
++	return false;
++}
++
++static void state_store(struct mem_state *st)
++{
++	const uint8_t *p = (const uint8_t *)st;
++
++	st->checksum = state_checksum(st);
++	for (size_t i = 0; i < sizeof(*st); i++) {
++		if (cmos_read(STATE_CMOS_BASE + i) != p[i])
++			cmos_write(p[i], STATE_CMOS_BASE + i);
++	}
++}
++
++struct mem_attempt mem_recovery_begin(uint16_t hash, bool custom, bool rtc_lost)
++{
++	struct mem_state st;
++	bool valid = state_load(&st);
++
++	if (rtc_lost && !st.rtc_lost)
++		valid = false;
++	st.rtc_lost = rtc_lost;
++
++	if (!valid) {
++		st.hash = hash;
++		st.level = custom ? MEM_LEVEL_SAFE : MEM_LEVEL_USER;
++		st.fails = 0;
++		st.resets = 0;
++	} else if (st.hash != hash) {
++		/* New settings or DIMMs always get a fresh chance */
++		st.hash = hash;
++		st.level = MEM_LEVEL_USER;
++		st.fails = 0;
++		st.resets = 0;
++	} else if (st.pending) {
++		st.resets = 0;
++		if (st.fails < UINT8_MAX)
++			st.fails++;
++		if (st.fails >= MEM_MAX_FAILS && st.level < MEM_LEVEL_LAST_RESORT) {
++			st.level++;
++			st.fails = 0;
++		}
++	}
++
++	st.pending = 1;
++	state_store(&st);
++
++	return (struct mem_attempt) {
++		.level = st.level,
++		.retrain = !valid || st.fails || st.trained_hash != st.hash ||
++			   st.trained_level != st.level,
++	};
++}
++
++enum mem_level mem_recovery_level(void)
++{
++	struct mem_state st;
++
++	state_load(&st);
++	return st.level;
++}
++
++void mem_recovery_planned_reset(void)
++{
++	struct mem_state st;
++
++	if (!state_load(&st) || !st.pending)
++		return;
++
++	if (st.resets >= MEM_MAX_RESETS)
++		return;
++
++	st.resets++;
++	st.pending = 0;
++	state_store(&st);
++}
++
++void mem_recovery_success(void)
++{
++	struct mem_state st;
++
++	if (!state_load(&st) || !st.pending)
++		return;
++
++	st.pending = 0;
++	st.fails = 0;
++	st.resets = 0;
++	st.trained_hash = st.hash;
++	st.trained_level = st.level;
++	state_store(&st);
++}
++
++void mem_recovery_clear(void)
++{
++	struct mem_state st;
++
++	state_load(&st);
++	st = (struct mem_state) { .magic = STATE_MAGIC, .rtc_lost = st.rtc_lost };
++	state_store(&st);
++}
++
++void mem_recovery_forgive(void)
++{
++	struct mem_state st;
++
++	if (!state_load(&st) || !st.pending)
++		return;
++
++	st.pending = 0;
++	state_store(&st);
++}
++
++void cf9_reset_prepare(void)
++{
++	if (ENV_RAMINIT || ENV_RAMSTAGE) {
++		mem_recovery_planned_reset();
++		peg_gen5_planned_reset();
++	}
++}
+diff --git a/src/mainboard/msi/ms7d98/mem_recovery.h b/src/mainboard/msi/ms7d98/mem_recovery.h
+new file mode 100644
+index 0000000000..fed9381d1d
+--- /dev/null
++++ b/src/mainboard/msi/ms7d98/mem_recovery.h
+@@ -0,0 +1,40 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++
++#ifndef MAINBOARD_MSI_MS7D98_MEM_RECOVERY_H
++#define MAINBOARD_MSI_MS7D98_MEM_RECOVERY_H
++
++#include <types.h>
++
++/*
++ * Memory training and CPU/VR tuning failure recovery.
++ *
++ * Every cold boot marks the attempt as pending in CMOS before calling FSP-M;
++ * the mark is cleared right before the payload starts. If the mark is still
++ * present on the next boot, the previous attempt did not finish. Firmware-
++ * initiated resets while an attempt is pending do not count as failures.
++ *
++ * After MEM_MAX_FAILS incomplete boots the next safer level is used until
++ * memory/OC settings or the installed DIMMs change.
++ */
++enum mem_level {
++	MEM_LEVEL_USER = 0,	/* settings from the setup menu */
++	MEM_LEVEL_SAFE,		/* JEDEC, 3600 MT/s, conservative training */
++	MEM_LEVEL_LAST_RESORT,	/* JEDEC, 3200 MT/s, Gear 4 */
++};
++
++#define MEM_MAX_FAILS	2
++#define MEM_MAX_RESETS	8
++
++struct mem_attempt {
++	enum mem_level level;
++	bool retrain;
++};
++
++struct mem_attempt mem_recovery_begin(uint16_t hash, bool custom, bool rtc_lost);
++enum mem_level mem_recovery_level(void);
++void mem_recovery_planned_reset(void);
++void mem_recovery_success(void);
++void mem_recovery_forgive(void);
++void mem_recovery_clear(void);
++
++#endif /* MAINBOARD_MSI_MS7D98_MEM_RECOVERY_H */
+diff --git a/src/mainboard/msi/ms7d98/peg_speed.c b/src/mainboard/msi/ms7d98/peg_speed.c
+new file mode 100644
+index 0000000000..ad4e1592d8
+--- /dev/null
++++ b/src/mainboard/msi/ms7d98/peg_speed.c
+@@ -0,0 +1,151 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++
++#include <pc80/mc146818rtc.h>
++#include <types.h>
++#include "peg_speed.h"
++
++/* Upper CMOS bank, right behind the memory recovery state */
++#define STATE_CMOS_BASE		0xfc
++#define STATE_MAGIC		0xc5
++
++#define FLAG_PENDING		BIT(0)
++#define FLAG_FALLBACK		BIT(1)
++#define FLAG_LINK		BIT(2)
++
++struct peg_state {
++	uint8_t magic;
++	uint8_t flags;
++	uint8_t fails : 4;
++	uint8_t resets : 4;
++	uint8_t checksum;
++} __packed;
++
++_Static_assert(STATE_CMOS_BASE + sizeof(struct peg_state) <= 0x100, "CMOS state too big");
++
++static uint8_t state_checksum(const struct peg_state *st)
++{
++	const uint8_t *p = (const uint8_t *)st;
++	uint8_t sum = 0x3c;
++
++	for (size_t i = 0; i < offsetof(struct peg_state, checksum); i++)
++		sum = (uint8_t)((sum << 1) | (sum >> 7)) ^ p[i];
++
++	return sum;
++}
++
++static bool state_load(struct peg_state *st)
++{
++	uint8_t *p = (uint8_t *)st;
++
++	for (size_t i = 0; i < sizeof(*st); i++)
++		p[i] = cmos_read(STATE_CMOS_BASE + i);
++
++	if (st->magic == STATE_MAGIC && st->checksum == state_checksum(st))
++		return true;
++
++	*st = (struct peg_state) { .magic = STATE_MAGIC };
++	return false;
++}
++
++static void state_store(struct peg_state *st)
++{
++	const uint8_t *p = (const uint8_t *)st;
++
++	st->checksum = state_checksum(st);
++	for (size_t i = 0; i < sizeof(*st); i++) {
++		if (cmos_read(STATE_CMOS_BASE + i) != p[i])
++			cmos_write(p[i], STATE_CMOS_BASE + i);
++	}
++}
++
++bool peg_gen5_begin(bool enabled, bool s3wake, bool *failed)
++{
++	struct peg_state st;
++
++	*failed = false;
++	state_load(&st);
++
++	if (s3wake)
++		return enabled && !(st.flags & FLAG_FALLBACK);
++
++	if (!enabled) {
++		st = (struct peg_state) { .magic = STATE_MAGIC };
++		state_store(&st);
++		return false;
++	}
++
++	if (st.flags & FLAG_FALLBACK)
++		return false;
++
++	if (st.flags & FLAG_PENDING) {
++		*failed = true;
++		st.resets = 0;
++		st.fails++;
++		if (st.fails >= PEG_MAX_FAILS) {
++			st.flags = FLAG_FALLBACK;
++			st.fails = 0;
++			state_store(&st);
++			return false;
++		}
++	}
++
++	st.flags |= FLAG_PENDING;
++	state_store(&st);
++	return true;
++}
++
++bool peg_gen5_pending(void)
++{
++	struct peg_state st;
++
++	return state_load(&st) && (st.flags & FLAG_PENDING);
++}
++
++void peg_gen5_link_failed(void)
++{
++	struct peg_state st;
++
++	state_load(&st);
++	st.flags = FLAG_FALLBACK | FLAG_LINK;
++	st.fails = 0;
++	st.resets = 0;
++	state_store(&st);
++}
++
++void peg_gen5_planned_reset(void)
++{
++	struct peg_state st;
++
++	if (!state_load(&st) || !(st.flags & FLAG_PENDING))
++		return;
++
++	if (st.resets >= PEG_MAX_RESETS)
++		return;
++
++	st.resets++;
++	st.flags &= ~FLAG_PENDING;
++	state_store(&st);
++}
++
++void peg_gen5_success(void)
++{
++	struct peg_state st;
++
++	if (!state_load(&st) || !(st.flags & FLAG_PENDING))
++		return;
++
++	st.flags &= ~FLAG_PENDING;
++	st.fails = 0;
++	st.resets = 0;
++	state_store(&st);
++}
++
++enum peg_status peg_gen5_status(void)
++{
++	struct peg_state st;
++
++	if (!state_load(&st) || !(st.flags & FLAG_FALLBACK))
++		return PEG_STATUS_NORMAL;
++
++	return (st.flags & FLAG_LINK) ? PEG_STATUS_FALLBACK_LINK : PEG_STATUS_FALLBACK_BOOT;
++}
+diff --git a/src/mainboard/msi/ms7d98/peg_speed.h b/src/mainboard/msi/ms7d98/peg_speed.h
+new file mode 100644
+index 0000000000..f6c713fd51
+--- /dev/null
++++ b/src/mainboard/msi/ms7d98/peg_speed.h
+@@ -0,0 +1,33 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++
++#ifndef MAINBOARD_MSI_MS7D98_PEG_SPEED_H
++#define MAINBOARD_MSI_MS7D98_PEG_SPEED_H
++
++#include <types.h>
++
++/*
++ * Optional PCIe Gen5 on PCI_E1 with automatic fallback to Gen4.
++ *
++ * The board rates PCI_E1 for PCIe 4.0 while the CPU root port behind it is
++ * Gen5 capable. Attempts at Gen5 are tracked in CMOS and revert to Gen4 if:
++ * - two boots in a row fail to reach the payload,
++ * - no link comes up, or
++ * - the negotiated link speed or width is below what both ends advertise.
++ */
++enum peg_status {
++	PEG_STATUS_NORMAL = 0,
++	PEG_STATUS_FALLBACK_BOOT,
++	PEG_STATUS_FALLBACK_LINK,
++};
++
++#define PEG_MAX_FAILS	2
++#define PEG_MAX_RESETS	8
++
++bool peg_gen5_begin(bool enabled, bool s3wake, bool *failed);
++bool peg_gen5_pending(void);
++void peg_gen5_link_failed(void);
++void peg_gen5_planned_reset(void);
++void peg_gen5_success(void);
++enum peg_status peg_gen5_status(void);
++
++#endif /* MAINBOARD_MSI_MS7D98_PEG_SPEED_H */
+diff --git a/src/mainboard/msi/ms7d98/ramstage.c b/src/mainboard/msi/ms7d98/ramstage.c
+index 2850c36de2..388805f556 100644
+--- a/src/mainboard/msi/ms7d98/ramstage.c
++++ b/src/mainboard/msi/ms7d98/ramstage.c
+@@ -3,6 +3,7 @@
+ #include <acpi/acpi.h>
+ #include <arch/io.h>
+ #include <bootstate.h>
++#include <cf9_reset.h>
+ #include <console/console.h>
+ #include <delay.h>
+ #include <device/device.h>
+@@ -24,7 +25,9 @@
+ #include <superio/nuvoton/nct6687d/chip.h>
+ #include <superio/nuvoton/nct6687d/nct6687d.h>
+ #include "gpio.h"
++#include "mem_recovery.h"
+ #include "oem_features.h"
++#include "peg_speed.h"
+ 
+ #if CONFIG(BOARD_MSI_PRO_B760_VC_WIFI)
+ 
+@@ -302,6 +305,8 @@ static void payload_handoff_leds(void *unused)
+ {
+ 	gpio_output(GPP_H23, 1);
+ 	gpio_output(GPP_H20, 1);
++	mem_recovery_success();
++	peg_gen5_success();
+ 
+ 	if (get_uint_option("post_beep", 0))
+ 		beep(1000, 100);
+@@ -309,6 +314,83 @@ static void payload_handoff_leds(void *unused)
+ 
+ BOOT_STATE_INIT_ENTRY(BS_PAYLOAD_BOOT, BS_ON_ENTRY, payload_handoff_leds, NULL);
+ 
++enum peg_link {
++	PEG_LINK_OK,
++	PEG_LINK_DEGRADED,
++	PEG_LINK_DOWN,
++};
++
++static enum peg_link peg_link_state(void)
++{
++	const struct device *rp = pcidev_path_on_root(SA_DEVFN_CPU_PCIE1_0);
++	const struct device *ep;
++	size_t cap, ep_cap;
++	uint16_t lnksta;
++	uint32_t lnkcap, ep_lnkcap;
++	unsigned int speed, width, max_speed, max_width;
++
++	if (!rp || !rp->enabled || pci_read_config16(rp, PCI_VENDOR_ID) == 0xffff)
++		return PEG_LINK_DOWN;
++
++	cap = pci_find_capability(rp, PCI_CAP_ID_PCIE);
++	if (!cap)
++		return PEG_LINK_DOWN;
++
++	lnksta = pci_read_config16(rp, cap + PCI_EXP_LNKSTA);
++	lnkcap = pci_read_config32(rp, cap + PCI_EXP_LNKCAP);
++
++	if (!(lnksta & PCI_EXP_LNKSTA_DLLLA)) {
++		if ((pci_read_config16(rp, cap + PCI_EXP_FLAGS) & PCI_EXP_FLAGS_SLOT) &&
++		    !(pci_read_config16(rp, cap + PCI_EXP_SLTSTA) & PCI_EXP_SLTSTA_PDS))
++			return PEG_LINK_OK;
++		return PEG_LINK_DOWN;
++	}
++
++	ep = rp->downstream ? rp->downstream->children : NULL;
++	if (!ep || pci_read_config16(ep, PCI_VENDOR_ID) == 0xffff)
++		return PEG_LINK_DOWN;
++
++	ep_cap = pci_find_capability(ep, PCI_CAP_ID_PCIE);
++	if (!ep_cap)
++		return PEG_LINK_OK;
++
++	ep_lnkcap = pci_read_config32(ep, ep_cap + PCI_EXP_LNKCAP);
++	speed = lnksta & 0xf;
++	width = (lnksta >> 4) & 0x3f;
++	max_speed = MIN(lnkcap & 0xf, ep_lnkcap & 0xf);
++	max_width = MIN((lnkcap >> 4) & 0x3f, (ep_lnkcap >> 4) & 0x3f);
++
++	printk(BIOS_INFO, "PEG: link is Gen%u x%u, both ends support Gen%u x%u\n",
++	       speed, width, max_speed, max_width);
++
++	if (speed < max_speed || width < max_width)
++		return PEG_LINK_DEGRADED;
++
++	return PEG_LINK_OK;
++}
++
++static void peg_link_check(void *unused)
++{
++	if (!peg_gen5_pending())
++		return;
++
++	switch (peg_link_state()) {
++	case PEG_LINK_OK:
++		break;
++	case PEG_LINK_DEGRADED:
++		printk(BIOS_WARNING, "PEG: degraded link, using Gen4 from the next boot on\n");
++		peg_gen5_link_failed();
++		break;
++	case PEG_LINK_DOWN:
++		printk(BIOS_ERR, "PEG: no link with Gen5 allowed, resetting to use Gen4\n");
++		peg_gen5_link_failed();
++		full_reset();
++		break;
++	}
++}
++
++BOOT_STATE_INIT_ENTRY(BS_DEV_ENUMERATE, BS_ON_EXIT, peg_link_check, NULL);
++
+ static void log_pch_rp_endpoint(unsigned int devfn, const char *tag)
+ {
+ 	const struct device *rp = pcidev_path_on_root(devfn);
+@@ -558,6 +640,7 @@ void mainboard_update_soc_chip_config(struct soc_intel_alderlake_config *config)
+ void mainboard_silicon_init_params(FSP_S_CONFIG *params)
+ {
+ 	const struct device *igd = pcidev_path_on_root(SA_DEVFN_IGD);
++	const bool in_recovery = mem_recovery_level() != MEM_LEVEL_USER;
+ 	const unsigned int cooler = get_uint_option("cpu_cooler_profile",
+ 						    MS7D98_COOLER_INTEL_DEFAULT);
+ 	const unsigned int lite_mode = get_uint_option("cpu_lite_load", MS7D98_LITE_LOAD_AUTO);
+@@ -603,7 +686,7 @@ void mainboard_silicon_init_params(FSP_S_CONFIG *params)
+ 	if (ms7d98_resolve_cpu_lite_load(lite_mode,
+ 					 get_uint_option("cpu_ac_loadline", 0),
+ 					 get_uint_option("cpu_dc_loadline", 0),
+-					 false, ac_ll, dc_ll, &ac_ll, &dc_ll)) {
++					 in_recovery, ac_ll, dc_ll, &ac_ll, &dc_ll)) {
+ 		params->AcLoadline[VR_DOMAIN_IA] = ac_ll;
+ 		params->DcLoadline[VR_DOMAIN_IA] = dc_ll;
+ 		printk(BIOS_INFO,
+@@ -611,7 +694,7 @@ void mainboard_silicon_init_params(FSP_S_CONFIG *params)
+ 		       lite_mode, ac_ll / 100U, ac_ll % 100U, dc_ll / 100U, dc_ll % 100U);
+ 	}
+ 
+-	if (vlimit_mv >= 1250 && vlimit_mv <= 1650) {
++	if (!in_recovery && vlimit_mv >= 1250 && vlimit_mv <= 1650) {
+ 		params->VrVoltageLimit[VR_DOMAIN_IA] = (uint16_t)vlimit_mv;
+ 		printk(BIOS_INFO, "VR: Capping IA VR Voltage Limit at %u mV\n", vlimit_mv);
+ 	}
+diff --git a/src/mainboard/msi/ms7d98/romstage_fsp_params.c b/src/mainboard/msi/ms7d98/romstage_fsp_params.c
+index 75364f0043..ccd9edeb03 100644
+--- a/src/mainboard/msi/ms7d98/romstage_fsp_params.c
++++ b/src/mainboard/msi/ms7d98/romstage_fsp_params.c
+@@ -9,37 +9,10 @@
+ #include <string.h>
+ #include <types.h>
+ #include "gpio.h"
++#include "mem_options.h"
++#include "mem_recovery.h"
+ #include "oem_features.h"
+-
+-#define FSP_CLK_NOTUSED			0xFF
+-#define FSP_CLK_FREE_RUNNING		0x80
+-
+-/* PCH RP indices (0-based): RP1 = RTL8125 2.5GbE, RP15 = M2_3 RTL8852CE Wi-Fi */
+-#define PCH_RP_IDX_LAN			0
+-#define PCH_RP_IDX_WIFI			14
+-#define CLK_SRC_LAN			11
+-#define CLK_SRC_WIFI			13
+-
+-/* All 9 PCIe clock sources wired on the PRO B760-VC WIFI PCB */
+-static const uint8_t free_running_clk_src[] = { 0, 8, 9, 10, 11, 12, 13, 14, 15 };
+-
+-static const struct mb_cfg ddr4_mem_config = {
+-	.type = MEM_TYPE_DDR4,
+-	.UserBd = BOARD_TYPE_DESKTOP_2DPC,
+-	.ddr_config = {
+-		.dq_pins_interleaved = true,
+-	},
+-};
+-
+-static const struct mb_cfg ddr5_mem_config = {
+-	.type = MEM_TYPE_DDR5,
+-	.ect = true, /* Early Command Training */
+-	.UserBd = BOARD_TYPE_DESKTOP_2DPC,
+-	.LpDdrDqDqsReTraining = 1,
+-	.ddr_config = {
+-		.dq_pins_interleaved = true,
+-	},
+-};
++#include "peg_speed.h"
+ 
+ static const struct mem_spd spd_info = {
+ 	.topo = MEM_TOPO_DIMM_MODULE,
+@@ -55,6 +28,30 @@ static const struct mem_spd spd_info = {
+ 	},
+ };
+ 
++#if CONFIG(BOARD_MSI_PRO_B760_VC_WIFI)
++
++#define FSP_CLK_NOTUSED			0xFF
++#define FSP_CLK_FREE_RUNNING		0x80
++
++/* PCH RP indices (0-based): RP1 = RTL8125 2.5GbE, RP15 = M2_3 RTL8852CE Wi-Fi */
++#define PCH_RP_IDX_LAN			0
++#define PCH_RP_IDX_WIFI			14
++#define CLK_SRC_LAN			11
++#define CLK_SRC_WIFI			13
++
++/* All 9 PCIe clock sources wired on the PRO B760-VC WIFI PCB */
++static const uint8_t free_running_clk_src[] = { 0, 8, 9, 10, 11, 12, 13, 14, 15 };
++
++static const struct mb_cfg ddr5_mem_config = {
++	.type = MEM_TYPE_DDR5,
++	.ect = true, /* Early Command Training */
++	.UserBd = BOARD_TYPE_DESKTOP_2DPC,
++	.LpDdrDqDqsReTraining = 1,
++	.ddr_config = {
++		.dq_pins_interleaved = true,
++	},
++};
++
+ static void disable_pcie_clock_requests(FSP_M_CONFIG *m_cfg)
+ {
+ 	memset(m_cfg->PcieClkSrcUsage, FSP_CLK_NOTUSED, sizeof(m_cfg->PcieClkSrcUsage));
+@@ -67,13 +64,6 @@ static void disable_pcie_clock_requests(FSP_M_CONFIG *m_cfg)
+ 		m_cfg->CpuPcieRpClockReqMsgEnable[i] = 0;
+ }
+ 
+-/*
+- * On the DDR5 MS-7D98 PCB, Realtek RTL8125BG 2.5GbE PERST# is wired to GPP_B3
+- * and M.2 Realtek RTL8852CE Wi-Fi PERST# is wired to GPP_B19 (rather than
+- * PLTRST#). Pulse active-low PERST# (>= 30 ms low + 50 ms post-reset settle)
+- * so both chips complete eFuse autoload and activate PCIe SerDes terminations
+- * before FspMemoryInit trains PCH RP1 and RP15.
+- */
+ static void reset_onboard_pcie_devices(FSP_M_CONFIG *m_cfg)
+ {
+ 	const bool lan_en = get_uint_option("onboard_lan", 1) != 0;
+@@ -105,31 +95,124 @@ static void reset_onboard_pcie_devices(FSP_M_CONFIG *m_cfg)
+ 		mdelay(50);
+ }
+ 
++static void apply_premem_cpu_and_vr_options(FSP_M_CONFIG *m_cfg)
++{
++	const bool in_recovery = mem_recovery_level() != MEM_LEVEL_USER;
++	uint8_t p_cores, e_cores;
++	unsigned int ia_cep, voff_sel;
++
++	if (!get_uint_option("cpu_cstates", 1))
++		m_cfg->EnableC6Dram = 0;
++
++	if (in_recovery) {
++		printk(BIOS_WARNING,
++		       "CPU/VR: CMOS recovery active, bypassing pre-mem core/CEP/offset overrides\n");
++		return;
++	}
++
++	p_cores = ms7d98_clamp_active_p_cores(get_uint_option("active_p_cores", 0), false);
++	if (p_cores != 0xffU) {
++		m_cfg->ActiveCoreCount = p_cores;
++		printk(BIOS_INFO, "CPU: Limiting active P-cores to %u\n", p_cores);
++	}
++
++	e_cores = ms7d98_clamp_active_e_cores(get_uint_option("active_e_cores", 0xff), false);
++	if (e_cores != 0xffU) {
++		m_cfg->ActiveSmallCoreCount = e_cores;
++		printk(BIOS_INFO, "CPU: Limiting active E-cores to %u\n", e_cores);
++	}
++
++	ia_cep = get_uint_option("cpu_ia_cep", 0);
++	if (ia_cep == 1 || ia_cep == 2) {
++		m_cfg->IaCepEnable = (ia_cep == 1) ? 1 : 0;
++		printk(BIOS_INFO, "VR: IA Current Excursion Protection (CEP) = %u\n",
++		       m_cfg->IaCepEnable);
++	}
++
++	if (!get_uint_option("cpu_uvp", 1)) {
++		m_cfg->UnderVoltProtection = 0;
++		printk(BIOS_INFO, "VR: UnderVolt Protection disabled in Setup\n");
++	}
++
++	voff_sel = get_uint_option("cpu_vcore_offset", 0);
++	if (voff_sel >= 1 && voff_sel <= 8) {
++		const bool neg = (voff_sel <= 6);
++		const uint16_t mv = neg ? (uint16_t)(voff_sel * 25U) :
++					  (uint16_t)((voff_sel - 6U) * 25U);
++
++		m_cfg->OcSupport = 1;
++		if (neg)
++			m_cfg->UnderVoltProtection = 0;
++		for (size_t i = 0; i < ARRAY_SIZE(m_cfg->PerCoreVoltageOffset); i++) {
++			m_cfg->PerCoreVoltageOffset[i] = mv;
++			m_cfg->PerCoreVoltageOffsetPrefix[i] = neg ? 1 : 0;
++		}
++		for (size_t i = 0; i < ARRAY_SIZE(m_cfg->PerAtomClusterVoltageOffset); i++) {
++			m_cfg->PerAtomClusterVoltageOffset[i] = mv;
++			m_cfg->PerAtomClusterVoltageOffsetPrefix[i] = neg ? 1 : 0;
++		}
++		printk(BIOS_INFO, "VR: Requested CPU Core/Atom VF offset %c%u mV\n",
++		       neg ? '-' : '+', mv);
++	}
++}
++
++void mainboard_memory_init_params(FSPM_UPD *mupd)
++{
++	const bool s3wake = mupd->FspmArchUpd.BootMode == FSP_BOOT_ON_S3_RESUME;
++	bool want_gen5;
++	bool peg_failed = false;
++
++	mupd->FspmConfig.DmiMaxLinkSpeed = 4;
++	mupd->FspmConfig.DmiAspm = 0;
++	mupd->FspmConfig.DmiAspmCtrl = 0;
++	mupd->FspmConfig.SkipExtGfxScan = 0;
++	mupd->FspmConfig.GpioOverride = 0;
++
++	gpio_configure_pads(gpio_table, ARRAY_SIZE(gpio_table));
++	gpio_configure_pads(early_gpio_table, ARRAY_SIZE(early_gpio_table));
++	if (!get_uint_option("ez_debug_leds", 1))
++		gpio_output(GPP_H22, 1);
++
++	disable_pcie_clock_requests(&mupd->FspmConfig);
++	reset_onboard_pcie_devices(&mupd->FspmConfig);
++
++	want_gen5 = get_uint_option("peg_gen5", 0) &&
++		    mupd->FspmConfig.CpuPcieRpPcieSpeed[1] == 0;
++	if (!peg_gen5_begin(want_gen5, s3wake, &peg_failed)) {
++		if (mupd->FspmConfig.CpuPcieRpPcieSpeed[1] == 0)
++			mupd->FspmConfig.CpuPcieRpPcieSpeed[1] = 4;
++		if (want_gen5)
++			printk(BIOS_WARNING, "PEG: Gen5 failed before, using Gen4\n");
++	} else {
++		printk(BIOS_INFO, "PEG: PCI_E1 may train up to Gen5\n");
++	}
++
++	if (peg_failed) {
++		printk(BIOS_WARNING, "PEG: last boot with Gen5 didn't finish\n");
++		mem_recovery_forgive();
++	}
++
++	memcfg_init(mupd, &ddr5_mem_config, &spd_info, false);
++	mem_options_apply(mupd);
++	apply_premem_cpu_and_vr_options(&mupd->FspmConfig);
++}
++
++#else /* BOARD_MSI_MS7D98 (PRO B760-P WIFI DDR4) */
++
++static const struct mb_cfg ddr4_mem_config = {
++	.type = MEM_TYPE_DDR4,
++	.UserBd = BOARD_TYPE_DESKTOP_2DPC,
++	.ddr_config = {
++		.dq_pins_interleaved = true,
++	},
++};
++
+ void mainboard_memory_init_params(FSPM_UPD *mupd)
+ {
+ 	mupd->FspmConfig.DmiMaxLinkSpeed = 4;
+ 	mupd->FspmConfig.GpioOverride = 0;
+ 
+-	if (CONFIG(BOARD_MSI_PRO_B760_VC_WIFI)) {
+-		mupd->FspmConfig.DmiAspm = 0;
+-		mupd->FspmConfig.DmiAspmCtrl = 0;
+-		mupd->FspmConfig.SkipExtGfxScan = 0;
+-
+-		/* Configure DDR5 board GPIOs prior to FSP-M, keeping DRAM_LED lit */
+-		gpio_configure_pads(gpio_table, ARRAY_SIZE(gpio_table));
+-		gpio_configure_pads(early_gpio_table, ARRAY_SIZE(early_gpio_table));
+-		if (!get_uint_option("ez_debug_leds", 1))
+-			gpio_output(GPP_H22, 1);
+-
+-		disable_pcie_clock_requests(&mupd->FspmConfig);
+-		reset_onboard_pcie_devices(&mupd->FspmConfig);
+-
+-		/* PCI_E1 (CPU RP2, UPD index 1) is rated for PCIe Gen4 on this board */
+-		if (mupd->FspmConfig.CpuPcieRpPcieSpeed[1] == 0)
+-			mupd->FspmConfig.CpuPcieRpPcieSpeed[1] = 4;
+-
+-		memcfg_init(mupd, &ddr5_mem_config, &spd_info, false);
+-	} else {
+-		memcfg_init(mupd, &ddr4_mem_config, &spd_info, false);
+-	}
++	memcfg_init(mupd, &ddr4_mem_config, &spd_info, false);
+ }
++
++#endif
+-- 
+2.56.1
+
