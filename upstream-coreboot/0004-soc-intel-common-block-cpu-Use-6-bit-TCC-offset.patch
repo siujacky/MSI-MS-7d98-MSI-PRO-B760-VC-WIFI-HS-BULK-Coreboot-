@@ -1,0 +1,39 @@
+From a53bd1c37e650a587d2a2110f67062941b5c1664 Mon Sep 17 00:00:00 2001
+From: Jacky Siu <siujacky@gmail.com>
+Date: Wed, 30 Dec 2026 23:13:30 -0800
+Subject: [PATCH] soc/intel/common/block/cpu: Use 6-bit TCC offset
+
+Modern Intel client processors with programmable TCC activation offset
+(MSR_PLATFORM_INFO bit 30) expose a 6-bit offset field in
+MSR_TEMPERATURE_TARGET[29:24] (0..63 C below TjMax) rather than the
+legacy 4-bit (0..15 C) field. Widen the mask from 0xf to 0x3f so lower
+thermal throttle targets (such as 70..84 C on 100 C TjMax parts) work
+without truncation.
+
+TEST=Configure TCC offset = 20 C (80 C target) on i7-14700KF and verify
+MSR 0x1a2[29:24] == 20 in Linux.
+
+Change-Id: I4abd88881a689762db9aa77dd71a37530fc3ba4e
+Signed-off-by: Jacky Siu <siujacky@gmail.com>
+---
+ src/soc/intel/common/block/cpu/cpulib.c | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/src/soc/intel/common/block/cpu/cpulib.c b/src/soc/intel/common/block/cpu/cpulib.c
+index c077fb8441..43dc9166a0 100644
+--- a/src/soc/intel/common/block/cpu/cpulib.c
++++ b/src/soc/intel/common/block/cpu/cpulib.c
+@@ -309,8 +309,8 @@ void configure_tcc_thermal_target(void)
+ 	msr = rdmsr(MSR_PLATFORM_INFO);
+ 	if ((msr.lo & BIT(30))) {
+ 		msr = rdmsr(MSR_TEMPERATURE_TARGET);
+-		msr.lo &= ~(0xf << 24);
+-		msr.lo |= (conf->tcc_offset & 0xf) << 24;
++		msr.lo &= ~(0x3f << 24);
++		msr.lo |= (conf->tcc_offset & 0x3f) << 24;
+ 		wrmsr(MSR_TEMPERATURE_TARGET, msr);
+ 	}
+ 
+-- 
+2.56.1
+

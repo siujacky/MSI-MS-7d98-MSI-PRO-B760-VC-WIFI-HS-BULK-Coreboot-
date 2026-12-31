@@ -1,0 +1,23 @@
+# Proprietary vendor firmware blobs & board-specific SPI dumps (NEVER commit)
+*.rom
+*.bin
+*.efi
+*.vbt
+*.C70
+7D98v*.zip
+/blobs/
+/backup/
+/release/
+/coreboot/
+/build/
+
+# Secrets & local credentials
+*.key
+*.pem
+.env
+.netrc
+
+# Python / OS temporaries
+__pycache__/
+*.pyc
+.DS_Store

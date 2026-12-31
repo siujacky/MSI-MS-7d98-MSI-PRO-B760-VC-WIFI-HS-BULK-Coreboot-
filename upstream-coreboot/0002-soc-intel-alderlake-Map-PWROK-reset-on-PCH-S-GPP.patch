@@ -1,0 +1,37 @@
+From 35606b570cc2a25b3f0b691c4ce34227b8948db7 Mon Sep 17 00:00:00 2001
+From: Jacky Siu <siujacky@gmail.com>
+Date: Wed, 30 Dec 2026 23:13:30 -0800
+Subject: [PATCH] soc/intel/alderlake: Map PWROK reset on PCH-S GPP
+
+PCH-S GPIO tables generated from live pinctrl or inteltool dumps use
+PWROK for DW0[31:30] == 00b pads. Because rst_map_gpp[] only listed
+RSMRST for 0U << 30, gpio_pad_reset_config_override() logged "Logical
+to Chipset mapping not found" for every GPP pad tagged with PWROK.
+
+Add PAD_RESET(PWROK) -> 0U << 30 to rst_map_gpp[] alongside RSMRST.
+
+TEST=Boot MSI PRO B760-VC WIFI (MS-7D98) and confirm zero
+gpio_pad_reset_config_override errors in cbmem -1 and 282/282 pinctrl
+pad parity in Linux.
+
+Change-Id: Icdd1c72d4ca5c410fd8b3a3772905ff38471fbe5
+Signed-off-by: Jacky Siu <siujacky@gmail.com>
+---
+ src/soc/intel/alderlake/gpio_pch_s.c | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/src/soc/intel/alderlake/gpio_pch_s.c b/src/soc/intel/alderlake/gpio_pch_s.c
+index d49daeb564..73b54d8af9 100644
+--- a/src/soc/intel/alderlake/gpio_pch_s.c
++++ b/src/soc/intel/alderlake/gpio_pch_s.c
+@@ -12,6 +12,7 @@
+  */
+ 
+ static const struct reset_mapping rst_map_gpp[] = {
++	{ .logical = PAD_RESET(PWROK), .chipset = 0U << 30 },
+ 	{ .logical = PAD_RESET(RSMRST), .chipset = 0U << 30 },
+ 	{ .logical = PAD_RESET(DEEP), .chipset = 1U << 30 },
+ 	{ .logical = PAD_RESET(PLTRST), .chipset = 2U << 30 },
+-- 
+2.56.1
+

@@ -1,0 +1,120 @@
+# Coreboot + EDK2 UEFI Firmware for MSI PRO B760-VC WIFI HS BULK (`MS-7D98` v2.0, DDR5)
+
+Clean-room **coreboot (`26.12`) + EDK2 UEFI Payload (LVGL Graphical Mouse UI + Classic Serial/Text UI)** firmware port for the **MSI PRO B760-VC WIFI HS BULK (`MS-7D98` PCB Rev 2.0, DDR5)** desktop motherboard — featuring **`3.13 s` warm POST**, full OEM Click BIOS 5 hardware feature parity, Dual-GPU Above-4G Resizable BAR, and native **Mystic Light RGB (`1462:7d98`)** control in both BIOS Setup and WebHID.
+
+> [!CAUTION]
+> **1.8 V SPI Flash Hardware Warning (`Macronix MX25U25635F` / `Winbond W25Q256JWFQ`):**
+> The onboard 32 MiB SOIC-8 / WSON-8 SPI flash operates at **`1.8 V` ONLY**. When first flashing with an external programmer (such as XGecu T48), **unplug ATX AC power**, select the **`MX25U25635F @ 1.8V`** or **`W25Q256JW @ 1.8V`** profile (**NEVER** a `3.3 V` `JV` / `FV` / `25L` profile), and always splice onto your board's own dual-verified backup dump with [`tools/assemble_image.py`](tools/assemble_image.py) so your board's factory `SI_DESC` + `SI_ME` (`0x00000000..0x00ffffff`) is preserved. Once coreboot boots Linux, future updates run internally in ~15 seconds via [`tools/ms7d98_mflash_and_erase.sh`](tools/ms7d98_mflash_and_erase.sh) — no external programmer needed.
+
+---
+
+## Live Hardware & Boot-Speed Benchmark
+
+Verified on live **MSI PRO B760-VC WIFI HS BULK (`MS-7D98` v2.0, DDR5)** silicon with **Intel Core i7-14700KF** (20C/28T), **32 GiB Dual-Channel DDR5**, **NVIDIA GeForce RTX 4060** (8 GiB ReBAR @ `0x7c00000000`), **NVMe SSD**, **Realtek `RTL8125` 2.5GbE**, and **Realtek `RTL8852CE` Wi-Fi 6E**:
+
+| Benchmark Metric (`cbmem -t` & Wall-Clock SSH Reboot) | Unoptimized Baseline | Current `v11` (`main`) | Speedup |
+|---|---|---|---|
+| **Coreboot Total POST (`cbmem -t`)** | `15.78 s` (`15,776,967 us`) | **`3.13 s` (`3,131,596 us`)** | **`5.04x` faster (`-12.65 s`)** |
+| **`selfboot jump` into 64-bit EDK2 UEFI Payload** | `16.12 s` | **`3.48 s`** | **`-12.64 s`** |
+| `BS_DEV_RESOURCES` (`40:device configuration`) | `2,063 ms` | **`3.8 ms`** | **`542x` faster** |
+| `BS_DEV_ENABLE` (28-thread MTRR sync) | `2,750 ms` | **`10.6 ms`** | **`259x` faster** |
+| `BS_DEV_INIT_CHIPS` + `BS_DEV_INIT` | `4,515 ms` | **`160.7 ms`** | **`28x` faster** |
+| `BS_WRITE_TABLES` (ACPI / SMBIOS / coreboot tables) | `2,038 ms` | **`61.7 ms`** | **`33x` faster** |
+| **UEFI Boot Splash Hotkey Window (`efibootmgr`)** | `3 s` | **`1 s`** (configurable `0–10 s`) | **`-2.00 s`** |
+| **Full End-to-End Linux Reboot (`systemctl reboot` -> SSH)** | `39.0 s` | **`23.9 s`** | **`-15.1 s` (`38.7%` faster)** |
+| **`cbmem -1` RAM Debug Console Retention** | `2,207` lines | **`2,183` lines (`100%` kept)** | Zero lost diagnostics |
+
+---
+
+## Feature Matrix (`v11` Production Firmware)
+
+All 10 hardware configuration pages appear **directly under `System Configuration`** (no double-nested wrapper menus):
+
+| `System Configuration` Page | Key Features |
+|---|---|
+| **`Board Explorer & Memory-Z`** | Live CPU brand/CPUID/microcode/RAPL PL1/PL2, Dual-Channel DDR5 summary + per-DIMM `DIMMA1/A2/B1/B2` SPD readout, live PCIe link speed/width on `PCI_E1`, `M2_1`, `M2_2`, `PCI_E2..5`, `2.5GbE`, `M2_3` Wi-Fi, HDA Audio, VMD, and `SATA5..8` |
+| **`Hardware Monitor`** | Live CPU DTS & PECI temperatures + TjMax, System/VRM/PCH/Aux sensors, calibrated `Vcore` / `VCCSA` / `DRAM VDD` / `+12V` / `+5V` / `+3.3V` rails, live RPM & PWM % across `CPU_FAN1`, `PUMP_FAN1`, `SYS_FAN1..5`, preset & custom 4-point Smart Fan IV curves |
+| **`Performance`** | `CPU Cooler Tuning` (`Boxed 65W`, `Tower Air 253W`, `Water 4095W`, `Custom PL1/PL2`), **`CPU Lite Load`** (Modes `1–18` + Custom AC/DC mOhm Loadline), `IA CEP`, `UVP`, Core/E-Core VF voltage offset (`-150..+50 mV`), `Active P/E-Cores`, `Turbo`, `EIST/HWP`, `C-States`, `TCC` limit (`70–100 C`), `PCI_E1` Gen5 trial with automatic Gen4 fallback, `PCIe ASPM` |
+| **`Memory`** | XMP 3.0 Profile 1/2, **9 `"Memory Try It!"` DDR5 presets** (`DDR5-4800` .. `DDR5-6400`), custom primary & secondary sub-timings (`tCL`, `tRCD/tRP`, `tRAS`, `tRFCpb/2/4`, `tREFI`, `tCWL`, `tFAW`, `tRRD_L/S`, `tWTR_L/S`, `tRTP`, `tWR`), `VDD`/`VDDQ`/`VPP` voltage tuning, 2-boot CMOS watchdog recovery to safe DDR5-3600 |
+| **`Devices & LEDs`** | Onboard `RTL8125` 2.5GbE toggle + opt-in UEFI IPv4/IPv6 PXE & HTTP Boot (always-ready `iPXE` included), 4-mode `RTL8852CE` Wi-Fi/Bluetooth control, HDA Audio, SATA & Hot-Plug, opt-in `Intel VMD RAID (00:0e.0)`, `JFP1` Power LED behavior, `EZ Debug LEDs`, POST beep |
+| **`Mystic Light RGB`** | Zero-flash-wear **live LED preview while editing** (`1462:7d98`), Master On/Off (`01 B0`/`01 BB`), `Sync All` / `Independent Per-Header` (`JRGB1`, `JARGB_V2_1`, `JARGB_V2_2`) / `Passthrough (WebHID / OpenRGB)`, 7 effects, speed, brightness, 8 presets + Custom `0–255` R/G/B, `1–240` ARGB LED counts |
+| **`Power`** | AC Power Loss (`Power Off`, `Power On`, `Last State` via `NCT6687D`), `ErP Ready` (`< 0.5 W` S4/S5), USB Standby Power, Wake-on-LAN/PCIe, Wake-on-USB, scheduled RTC Alarm wake |
+| **`Platform`** | `BIOS Setup Interface Style` (`LVGL Graphical Mouse UI` with auto serial fallback or `Classic Fast Text UI`), `Serial Console (JCOM1) Mode` (`Auto` / `Always` / `Disabled`), `Boot Menu Prompt Timeout` (`0–10 s`, default `1 s`), CSME state, 8254 timer, Intel VT-d |
+| **`Integrated Graphics`** | Automatic `-F`/`-KF` iGPU-absent guard, iGPU enable/disable, DVMT Pre-Allocated memory, Aperture size |
+| **`Security`** | Intel TME (Total Memory Encryption), `SPI BIOS Write Lock` (default unlocked `BLE=0` for in-Linux `flashrom`), `JCI1` Chassis Intrusion sensor & latch reset |
+| **`Graphical UI & Boot Splash`** | LVGL display scale (`Auto`, `1x`, `1.5x`, `2x`), Boot Splash logo enable/custom image |
+
+---
+
+## Reproducible Clean Build (Zero Proprietary Blobs in Git)
+
+This repository contains **zero proprietary vendor binaries** and **zero board-specific SPI dumps**. All required vendor blobs (`descriptor.bin`, `me.bin`, `hsphy_gen5.bin`, `vbt.bin`, `RtkUndiDxe.efi`) are extracted deterministically from MSI's official public `7D98vC7.zip` (`E7D98IMS.C70`) archive and verified by SHA-256.
+
+### 1. Run Standalone Firmware Unit Tests (`79` Assertions)
+
+```bash
+bash tests/run_unit_tests.sh
+```
+
+### 2. Extract & Verify Vendor Blobs from Official MSI `7D98vC7.zip`
+
+Download `7D98vC7.zip` (`BIOS C.70`, `E7D98IMS.C70` SHA-256 `042a7292b1c156faffca1cde7bc1a4e6937578f76d092adb3a8f4e5c5aecdae9`) from MSI's support page for **PRO B760-VC WIFI HS BULK**, then run:
+
+```bash
+python3 tools/extract_blobs_from_msi_c70.py /path/to/7D98vC7.zip
+```
+
+### 3. Overlay onto Upstream Coreboot & Build
+
+```bash
+bash tools/apply_to_coreboot.sh ./coreboot
+cd coreboot
+make crossgcc-i386 CPUS=$(nproc)   # first time only, if coreboot toolchain is not yet built
+make olddefconfig
+make -j$(nproc)
+```
+
+### 4. Splice onto Your Board's Own Dual-Verified 32 MiB SPI Backup (First-Time T48 Flash)
+
+Read your board's factory 1.8 V SPI chip **twice** with your external programmer (`dump1.bin`, `dump2.bin`), then splice the new `SI_BIOS` (`0x01000000..0x01ffffff`) while keeping your board's exact `0x00000000..0x00ffffff` (`SI_DESC` + `SI_ME`) untouched:
+
+```bash
+python3 tools/assemble_image.py \
+  --coreboot coreboot/build/coreboot.rom \
+  --out ms7d98_spliced_to_flash.rom \
+  dump1.bin dump2.bin
+```
+
+For subsequent updates from inside Linux (preserving trained DDR5 `RW_MRC_CACHE` and `SMMSTORE` BIOS settings):
+
+```bash
+sudo ./tools/ms7d98_mflash_and_erase.sh flash ms7d98_spliced_to_flash.rom
+```
+
+See [`docs/FLASHING_AND_RECOVERY.md`](docs/FLASHING_AND_RECOVERY.md) for complete 1.8 V T48 wiring, 4-LED POST diagnostics, and recovery procedures.
+
+---
+
+## Standalone Browser WebHID Mystic Light RGB Configurator
+
+Configure `JRGB1` (12 V 4-pin), `JARGB_V2_1` (5 V ARGB), and `JARGB_V2_2` (5 V ARGB) live from Linux without installing heavy daemon software:
+
+```bash
+sudo cp webhid/60-msi-mystic-light-webhid.rules /etc/udev/rules.d/
+sudo udevadm control --reload-rules && sudo udevadm trigger
+```
+
+Open [`webhid/mystic_light_webhid.html`](webhid/mystic_light_webhid.html) in Chromium, Chrome, Edge, or Brave and click **Connect Mystic Light (`1462:7d98`)**. Full USB HID protocol documentation is in [`docs/MYSTIC_LIGHT_PROTOCOL.md`](docs/MYSTIC_LIGHT_PROTOCOL.md).
+
+---
+
+## Upstream Coreboot Goodwill Contributions (`review.coreboot.org`)
+
+Ready-to-submit, `checkpatch.pl`-clean upstream patches and a complete Gerrit / DCO contribution guide (`coreboot`, `flashrom`, MrChromebox `edk2`, and `OpenRGB`) are included in [`upstream-coreboot/UPSTREAM_CONTRIBUTION_GUIDE.md`](upstream-coreboot/UPSTREAM_CONTRIBUTION_GUIDE.md).
+
+---
+
+## License
+
+- Coreboot mainboard sources, SoC/driver patches, verification suite, tools, and WebHID app: **`GPL-2.0-only`**
+- EDK2 `UefiPayloadPkg` & `LvglPkg` patches (`patches/edk2/`): **`BSD-2-Clause-Patent`**

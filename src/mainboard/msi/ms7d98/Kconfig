@@ -1,0 +1,133 @@
+## SPDX-License-Identifier: GPL-2.0-only
+
+if BOARD_MSI_MS7D98
+
+config BOARD_SPECIFIC_OPTIONS
+	def_bool y
+	select BOARD_ROMSIZE_KB_32768
+	select CRB_TPM
+	select MAINBOARD_HAS_TPM2 if !MS7D98_BRINGUP_NO_TPM2
+	select DRIVERS_OPTION_CFR_ENABLED if PAYLOAD_EDK2 && SMMSTORE
+	select DRIVERS_UART_8250IO
+	select HAVE_ACPI_TABLES
+	select HAVE_ACPI_RESUME
+	select HAVE_CF9_RESET_PREPARE
+	select HAVE_INTEL_PTT
+	select INTEL_GMA_HAVE_VBT
+	select MEMORY_MAPPED_TPM
+	select SOC_INTEL_COMMON_BLOCK_HDA_VERB
+	select SOC_INTEL_COMMON_BLOCK_MEMINIT
+	select SOC_INTEL_RAPTORLAKE_PCH_S
+	select SUPERIO_NUVOTON_NCT6687D
+
+config MAINBOARD_VENDOR
+	default "Micro-Star International Co., Ltd."
+
+config MAINBOARD_PART_NUMBER
+	default "MS-7D98"
+
+config MAINBOARD_SMBIOS_PRODUCT_NAME
+	default "PRO B760-VC WIFI HS BULK (MS-7D98)"
+
+config MAINBOARD_VERSION
+	default "2.0"
+
+config MAINBOARD_DIR
+	default "msi/ms7d98"
+
+# DDR5 SPD5118 hub EEPROM is 1024 bytes (XMP 3.0 and module ID/serial at 512..1023)
+config DIMM_SPD_SIZE
+	default 1024
+
+# 128 KiB MRC training cache for DDR5
+config MRC_SETTINGS_CACHE_SIZE
+	default 0x20000
+
+# 512 KiB persistent UEFI NVRAM + CFR option store
+config SMMSTORE_SIZE
+	default 0x80000
+
+# Explicit 32 MiB flash map matching stock MSI E7D98IMS.C70 IFD regions
+config FMDFILE
+	default "src/mainboard/\$(CONFIG_MAINBOARD_DIR)/board.fmd"
+
+# Cache PCIe 5.0 HSPHY IP firmware in FMAP so CPU PEG works even if ME is disabled
+config INCLUDE_HSPHY_IN_FMAP
+	default y
+
+config UART_FOR_CONSOLE
+	default 0
+
+config USE_LEGACY_8254_TIMER
+	default y		# Required for proper S3
+
+config USE_PM_ACPI_TIMER
+	default n if MS7D98_BRINGUP_NO_PM_TIMER
+	default y
+
+# JCI1 chassis intrusion header is unpopulated by default on MS-7D98; do not
+# route INTRUDER# to SMI (prevents post-MP SMI storms in ramstage).
+config SOC_INTEL_COMMON_BLOCK_SMM_TCO_INTRUDER_SMI_ENABLE
+	default n
+
+config MS7D98_BRINGUP_NO_TPM2
+	bool "Disable TPM2 / PTT probing during bring-up"
+	default n
+
+config MS7D98_BRINGUP_NO_PM_TIMER
+	bool "Disable PCH PM ACPI timer (match Dasharo MS-7D25/MS-7E06)"
+	default n
+
+config MS7D98_BRINGUP_DISABLE_HECI1
+	bool "Disable HECI1/GNA/SRAM in ramstage and use cached FMAP HSPHY"
+	default n
+
+config MS7D98_BRINGUP_DISABLE_HDA
+	bool "Disable PCH HD Audio init in ramstage during minimal bring-up"
+	default n
+
+config MS7D98_BRINGUP_FORCE_DDR5_SAFE
+	bool "Force conservative DDR5-3600 SaGv-off 2N safe training"
+	default n
+
+config MS7D98_BRINGUP_FORCE_PCIE_GEN3
+	bool "Cap CPU PEG and DMI links at PCIe Gen3 (8 GT/s)"
+	default n
+
+config MS7D98_BRIDGE_ONLY_ABOVE_4G
+	bool "Allow Above-4G allocation strictly for 64-bit prefetchable BARs behind PCIe bridges"
+	default n
+
+# Stock MSI E7D98IMS.C70 configures PCIe reference clocks free-running (no NF1
+# SRCCLKREQ# routing except GPP_H9) and disables ASPM on all root ports.
+config PCIEXP_ASPM
+	default n
+
+config PCIEXP_CLK_PM
+	default n
+
+config PCIEXP_L1_SUB_STATE
+	default n
+
+config CBFS_SIZE
+	default 0xf57000
+
+config DRIVERS_EFI_FW_INFO
+	default y if PAYLOAD_EDK2
+
+config DRIVERS_EFI_MAIN_FW_GUID
+	default "d98b7600-1462-4c70-9d98-7d9800000011"
+
+config DRIVERS_EFI_MAIN_FW_VERSION
+	default 0x000C0001
+
+config MS7D98_INCLUDE_RTK_UNDI
+	bool "Bundle Realtek RTL8125 UEFI UNDI driver in CBFS for UEFI PXE/HTTP Boot"
+	default n
+
+config MS7D98_RTK_UNDI_FILE
+	string "Path to Realtek RTL8125 UEFI UNDI driver"
+	depends on MS7D98_INCLUDE_RTK_UNDI
+	default "../blobs/RtkUndiDxe.efi"
+
+endif

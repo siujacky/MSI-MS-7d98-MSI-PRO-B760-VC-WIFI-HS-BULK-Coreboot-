@@ -1,0 +1,148 @@
+From 26b72f7792a2f15f84c8a5bbb66de77c357d7040 Mon Sep 17 00:00:00 2001
+From: Jacky Siu <siujacky@gmail.com>
+Date: Wed, 30 Dec 2026 23:13:30 -0800
+Subject: [PATCH] drivers/uart: Skip 8250 TX when RS-232 is idle
+
+Desktop mainboards commonly wire an internal 9-pin RS-232 header
+(JCOM1) to a Super I/O 16550 UART that remains unplugged during normal
+operation. Transmitting ~118 KiB of debug console output at 115200 baud
+adds ~10.3 seconds of LSR.THRE busy-wait and serializes multi-thread
+ramstage initialization behind console_lock, even though CBMEM already
+records the complete log in RAM.
+
+Add CONFIG_DRIVERS_UART_8250IO_SKIP_TX_WHEN_UNPLUGGED (default n) to
+probe MSR (CTS/DSR/DCD) and LSR.DR once per stage after asserting
+DTR/RTS and skip UART TX when no RS-232 peer is connected.
+
+TEST=Boot MSI PRO B760-VC WIFI (MS-7D98, i7-14700KF): warm MrcFastBoot
+cbmem -t POST drops from 15.78 s to 3.13 s (5.04x faster) with all
+2,183 log lines preserved in cbmem -1.
+
+Change-Id: Iddb5f00ddc6126aa4f44f8ba731319dc49568f43
+Signed-off-by: Jacky Siu <siujacky@gmail.com>
+---
+ src/drivers/uart/Kconfig      | 15 ++++++++++
+ src/drivers/uart/uart8250io.c | 53 +++++++++++++++++++++++++++++++++--
+ 2 files changed, 66 insertions(+), 2 deletions(-)
+
+diff --git a/src/drivers/uart/Kconfig b/src/drivers/uart/Kconfig
+index f323d14be4..20df6e35fd 100644
+--- a/src/drivers/uart/Kconfig
++++ b/src/drivers/uart/Kconfig
+@@ -17,6 +17,21 @@ config DRIVERS_UART_8250IO_SKIP_INIT
+ 	def_bool n
+ 	depends on DRIVERS_UART_8250IO
+ 
++config DRIVERS_UART_8250IO_SKIP_TX_WHEN_UNPLUGGED
++	bool "Skip 8250 I/O UART TX busy-wait when no RS-232 peer is connected"
++	default n
++	depends on DRIVERS_UART_8250IO
++	help
++	  Desktop mainboards often expose an internal 9-pin RS-232 COM header
++	  that is left unplugged in normal use. At 115200 baud, transmitting
++	  ~115 KiB of debug logs across multi-core ramstage initialization
++	  stalls POST by ~10 seconds waiting on LSR.THRE while console_lock
++	  serializes AP threads.
++
++	  When enabled, probe MSR (CTS/DSR/DCD) and LSR.DR once per stage
++	  after asserting DTR/RTS and skip UART TX when no serial peer is
++	  detected. CBMEM console logging remains unaffected.
++
+ # Select this for mainboard without SuperIO serial port.
+ config NO_UART_ON_SUPERIO
+ 	def_bool n
+diff --git a/src/drivers/uart/uart8250io.c b/src/drivers/uart/uart8250io.c
+index 317012b8cc..4e6d18277c 100644
+--- a/src/drivers/uart/uart8250io.c
++++ b/src/drivers/uart/uart8250io.c
+@@ -19,6 +19,41 @@
+ #define SINGLE_CHAR_TIMEOUT	(50 * 1000)
+ #define FIFO_TIMEOUT		(16 * SINGLE_CHAR_TIMEOUT)
+ 
++/* Per-stage cached TX state: 0 = unprobed, 1 = active peer, 2 = unplugged */
++static uint8_t uart_tx_state[4];
++
++static bool uart8250_peer_connected(unsigned int base_port)
++{
++	if (!base_port)
++		return false;
++
++	const uint8_t msr = inb(base_port + UART8250_MSR);
++	if (msr == 0xff)
++		return false;
++	if (msr & (UART8250_MSR_CTS | UART8250_MSR_DSR | UART8250_MSR_DCD))
++		return true;
++
++	const uint8_t lsr = inb(base_port + UART8250_LSR);
++	if (lsr != 0xff && (lsr & UART8250_LSR_DR))
++		return true;
++
++	return false;
++}
++
++static bool uart8250_tx_active(unsigned int idx, unsigned int base_port)
++{
++	if (!CONFIG(DRIVERS_UART_8250IO_SKIP_TX_WHEN_UNPLUGGED))
++		return true;
++
++	if (idx >= ARRAY_SIZE(uart_tx_state))
++		return uart8250_peer_connected(base_port);
++
++	if (uart_tx_state[idx] == 0)
++		uart_tx_state[idx] = uart8250_peer_connected(base_port) ? 1 : 2;
++
++	return uart_tx_state[idx] == 1;
++}
++
+ static int uart8250_can_tx_byte(unsigned int base_port)
+ {
+ 	return inb(base_port + UART8250_LSR) & UART8250_LSR_THRE;
+@@ -73,6 +108,11 @@ static void uart8250_init(unsigned int base_port, unsigned int divisor)
+ 
+ 	/* Set to 3 for 8N1 */
+ 	outb(CONFIG_TTYS0_LCS, base_port + UART8250_LCR);
++
++	if (CONFIG(DRIVERS_UART_8250IO_SKIP_TX_WHEN_UNPLUGGED)) {
++		for (unsigned int i = 0; i < 64; i++)
++			(void)inb(base_port + UART8250_MSR);
++	}
+ }
+ 
+ static const unsigned int bases[] = { 0x3f8, 0x2f8, 0x3e8, 0x2e8 };
+@@ -86,6 +126,9 @@ uintptr_t uart_platform_base(unsigned int idx)
+ 
+ void uart_init(unsigned int idx)
+ {
++	if (idx < ARRAY_SIZE(uart_tx_state))
++		uart_tx_state[idx] = 0;
++
+ 	if (!CONFIG(DRIVERS_UART_8250IO_SKIP_INIT)) {
+ 		unsigned int div = uart_get_baudrate_divisor();
+ 		uart8250_init(uart_platform_base(idx), div);
+@@ -94,7 +137,10 @@ void uart_init(unsigned int idx)
+ 
+ void uart_tx_byte(unsigned int idx, unsigned char data)
+ {
+-	uart8250_tx_byte(uart_platform_base(idx), data);
++	unsigned int base = uart_platform_base(idx);
++	if (!uart8250_tx_active(idx, base))
++		return;
++	uart8250_tx_byte(base, data);
+ }
+ 
+ unsigned char uart_rx_byte(unsigned int idx)
+@@ -104,7 +150,10 @@ unsigned char uart_rx_byte(unsigned int idx)
+ 
+ void uart_tx_flush(unsigned int idx)
+ {
+-	uart8250_tx_flush(uart_platform_base(idx));
++	unsigned int base = uart_platform_base(idx);
++	if (!uart8250_tx_active(idx, base))
++		return;
++	uart8250_tx_flush(base);
+ }
+ 
+ enum cb_err fill_lb_serial(struct lb_serial *serial)
+-- 
+2.56.1
+

@@ -1,0 +1,750 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
+
+#include <acpi/acpi.h>
+#include <arch/io.h>
+#include <bootstate.h>
+#include <cf9_reset.h>
+#include <console/console.h>
+#include <delay.h>
+#include <device/device.h>
+#include <device/pci.h>
+#include <device/pci_ops.h>
+#include <device/pnp.h>
+#include <gpio.h>
+#include <intelblocks/pmclib.h>
+#include <intelblocks/tco.h>
+#include <option.h>
+#include <pc80/i8254.h>
+#include <smbios.h>
+#include <soc/pci_devs.h>
+#include <soc/pm.h>
+#include <soc/ramstage.h>
+#include <soc/smbus.h>
+#include <soc/soc_chip.h>
+#include <soc/vr_config.h>
+#include <string.h>
+#include <superio/nuvoton/nct6687d/chip.h>
+#include <superio/nuvoton/nct6687d/nct6687d.h>
+#include "gpio.h"
+#include "mem_recovery.h"
+#include "oem_features.h"
+#include "peg_speed.h"
+
+#define SIO_PORT 0x4e
+#define MS7D98_NUM_FAN_HEADERS 7
+
+static struct superio_nuvoton_nct6687d_config custom_hwm_conf;
+
+void mainboard_fill_fadt(acpi_fadt_t *fadt)
+{
+	fadt->preferred_pm_profile = PM_DESKTOP;
+	fadt->iapc_boot_arch |= ACPI_FADT_LEGACY_DEVICES | ACPI_FADT_8042;
+}
+
+static bool ez_leds_enabled(void)
+{
+	return get_uint_option("ez_debug_leds", 1) != 0;
+}
+
+static struct device *find_sio_ldn(uint16_t port, uint16_t ldn)
+{
+	struct device *dev = NULL;
+
+	while ((dev = dev_find_path(dev, DEVICE_PATH_PNP)) != NULL) {
+		if (dev->path.pnp.port == port && dev->path.pnp.device == ldn)
+			return dev;
+	}
+	return NULL;
+}
+
+static void apply_fan_profile_override(void)
+{
+	const unsigned int fan_profile = get_uint_option("fan_profile", MS7D98_FAN_DEFAULT);
+	unsigned int step_time = get_uint_option("fan_step_time", 1);
+
+	if (step_time < 1)
+		step_time = 1;
+	else if (step_time > 10)
+		step_time = 10;
+
+	if (fan_profile == MS7D98_FAN_DEFAULT && step_time == 1)
+		return;
+
+	struct device *ec_dev = find_sio_ldn(SIO_PORT, NCT6687D_EC);
+	if (!ec_dev || !ec_dev->chip_info)
+		return;
+
+	struct ms7d98_custom_fan_points custom_pts = {
+		.temp_c = {
+			get_uint_option("fan_p1_temp", 40),
+			get_uint_option("fan_p2_temp", 55),
+			get_uint_option("fan_p3_temp", 70),
+			get_uint_option("fan_p4_temp", 85),
+		},
+		.pwm_pct = {
+			get_uint_option("fan_p1_pwm", 25),
+			get_uint_option("fan_p2_pwm", 45),
+			get_uint_option("fan_p3_pwm", 70),
+			get_uint_option("fan_p4_pwm", 100),
+		},
+		.pump_pwm_pct = get_uint_option("pump_custom_pwm", 100),
+	};
+
+	custom_hwm_conf = *(const struct superio_nuvoton_nct6687d_config *)ec_dev->chip_info;
+	for (size_t i = 0; i < MS7D98_NUM_FAN_HEADERS; i++) {
+		const bool is_pump = (i == 1); /* FAN2 = PUMP_FAN1 */
+		if (fan_profile == MS7D98_FAN_CUSTOM) {
+			ms7d98_build_custom_fan_curve(&custom_pts, is_pump,
+						      custom_hwm_conf.fans[i].smart_fan.temp_levels,
+						      custom_hwm_conf.fans[i].smart_fan.speed_levels);
+		} else if (fan_profile != MS7D98_FAN_DEFAULT) {
+			ms7d98_get_fan_curve(fan_profile, is_pump,
+					     custom_hwm_conf.fans[i].smart_fan.temp_levels,
+					     custom_hwm_conf.fans[i].smart_fan.speed_levels);
+		}
+		custom_hwm_conf.fans[i].smart_fan.step_up_time = (uint8_t)step_time;
+		custom_hwm_conf.fans[i].smart_fan.step_down_time = (uint8_t)step_time;
+	}
+	ec_dev->chip_info = &custom_hwm_conf;
+	printk(BIOS_INFO, "HWM: Applied NCT6687D Smart Fan IV profile %u (step %u) across 7 headers\n",
+	       fan_profile, step_time);
+}
+
+static void disable_root_devfn(unsigned int devfn, const char *label)
+{
+	struct device *dev = pcidev_path_on_root(devfn);
+
+	if (dev && dev->enabled) {
+		printk(BIOS_INFO, "MS-7D98: disabling %s\n", label);
+		dev->enabled = 0;
+	}
+}
+
+/*
+ * Verify post-FSP-M link status on onboard Realtek PCIe endpoints whose PERST#
+ * comes from PCH GPIOs (GPP_B3 -> RTL8125 2.5GbE on RP1; GPP_B19 -> RTL8852CE
+ * Wi-Fi on RP15). If a root port is visible in PCI config space before FSP-S
+ * yet DLLLA is not active, pulse PERST# and request link retrain so FSP-S does
+ * not hide the port.
+ */
+static void ensure_onboard_pcie_rp_link(unsigned int devfn, gpio_t perst_pad, const char *name)
+{
+	struct device *rp = pcidev_path_on_root(devfn);
+	size_t cap;
+
+	if (!rp || !rp->enabled || pci_read_config16(rp, PCI_VENDOR_ID) == 0xffff)
+		return;
+
+	cap = pci_find_capability(rp, PCI_CAP_ID_PCIE);
+	if (!cap)
+		return;
+
+	if (pci_read_config16(rp, cap + PCI_EXP_LNKSTA) & PCI_EXP_LNKSTA_DLLLA)
+		return;
+
+	printk(BIOS_INFO, "%s: link not yet active after FSP-M, pulsing PERST# and retraining\n",
+	       name);
+	gpio_output(perst_pad, 0);
+	mdelay(35);
+	gpio_output(perst_pad, 1);
+	mdelay(50);
+
+	uint16_t lnkctl = pci_read_config16(rp, cap + PCI_EXP_LNKCTL);
+	lnkctl &= ~PCI_EXP_LNKCTL_LD;
+	pci_write_config16(rp, cap + PCI_EXP_LNKCTL, lnkctl | PCI_EXP_LNKCTL_RL);
+	mdelay(20);
+}
+
+static void init_mainboard(void *chip_info)
+{
+	struct device *igd = pcidev_path_on_root(SA_DEVFN_IGD);
+	struct device *vmd = pcidev_path_on_root(SA_DEVFN_VMD);
+	const bool lan_en = get_uint_option("onboard_lan", 1) != 0;
+	const unsigned int wifi_mode = get_uint_option("onboard_wifi", 1);
+	const bool wifi_pcie_en = ms7d98_wifi_pcie_enabled(wifi_mode);
+	const bool audio_en = get_uint_option("onboard_audio", 1) != 0;
+	const bool sata_en = get_uint_option("sata_controller", 1) != 0;
+	const bool vmd_en = get_uint_option("vmd_enable", 0) != 0;
+	const bool lpt_en = get_uint_option("parallel_port", 1) != 0;
+
+	gpio_configure_pads(gpio_table, ARRAY_SIZE(gpio_table));
+
+	/*
+	 * 4-LED hardware progress milestone #1 (Early ramstage: HSPHY, FSP-S, PCI BARs):
+	 * DRAM_LED# (GPP_H22) is now OFF; turn VGA_LED# (GPP_H23, 3rd LED, active low) ON
+	 * unless EZ Debug LEDs were disabled in Setup.
+	 */
+	gpio_output(GPP_H23, ez_leds_enabled() ? 0 : 1);
+
+	if (lan_en) {
+		ensure_onboard_pcie_rp_link(PCH_DEVFN_PCIE1, GPP_B3, "LAN (RTL8125 RP1)");
+	} else {
+		gpio_output(GPP_B3, 0);
+		disable_root_devfn(PCH_DEVFN_PCIE1, "Onboard RTL8125 2.5GbE (disabled in Setup)");
+	}
+
+	if (wifi_pcie_en) {
+		ensure_onboard_pcie_rp_link(PCH_DEVFN_PCIE15, GPP_B19, "WIFI (RTL8852CE RP15)");
+	} else {
+		gpio_output(GPP_B19, 0);
+		disable_root_devfn(PCH_DEVFN_PCIE15, "Onboard RTL8852CE Wi-Fi (disabled in Setup)");
+	}
+
+	if (!sata_en)
+		disable_root_devfn(PCH_DEVFN_SATA, "Onboard SATA AHCI controller (disabled in Setup)");
+
+	if (vmd) {
+		vmd->enabled = vmd_en ? 1 : 0;
+		if (vmd_en)
+			printk(BIOS_INFO, "VMD: Enabling Intel VMD RAID controller (00:0e.0)\n");
+	}
+
+	if (!audio_en || CONFIG(MS7D98_BRINGUP_DISABLE_HDA))
+		disable_root_devfn(PCH_DEVFN_HDA, "PCH HD Audio (ALC897)");
+
+	if (!lpt_en) {
+		struct device *lpt = find_sio_ldn(SIO_PORT, NCT6687D_PP);
+		if (lpt) {
+			printk(BIOS_INFO, "SIO: Disabling Parallel Port JLPT1 (PNP 4e.1)\n");
+			lpt->enabled = 0;
+		}
+	}
+
+	apply_fan_profile_override();
+
+	/*
+	 * Disable devicetree igpu node early (before soc_init_pre_device -> FspSiliconInit)
+	 * on -F SKU CPUs (e.g. i7-14700F) where 00:02.0 is fused off in hardware, preventing
+	 * FSP-S from attempting PeiGraphicsPeimInit GOP on a non-existent iGPU.
+	 */
+	if (igd && pci_read_config16(igd, PCI_VENDOR_ID) == 0xffff) {
+		printk(BIOS_INFO, "IGD: 00:02.0 not present (-F SKU CPU), disabling igpu node\n");
+		igd->enabled = 0;
+	}
+
+	if (CONFIG(MS7D98_BRINGUP_DISABLE_HECI1)) {
+		disable_root_devfn(PCH_DEVFN_CSE, "HECI1 (using FMAP HSPHY cache)");
+		disable_root_devfn(SA_DEVFN_GNA, "GNA");
+		disable_root_devfn(PCH_DEVFN_SRAM, "Shared SRAM");
+	}
+}
+
+/*
+ * 4-LED hardware progress milestone #2 (Late ramstage: HDA, SMM, TPM, ACPI, CSME EOP):
+ * FSP-S and PCI resource allocation succeeded -> turn VGA_LED# OFF and BOOT_LED# (4th LED) ON.
+ */
+static void late_ramstage_led(void *unused)
+{
+	gpio_output(GPP_H23, 1);
+	gpio_output(GPP_H20, ez_leds_enabled() ? 0 : 1);
+}
+
+BOOT_STATE_INIT_ENTRY(BS_DEV_INIT, BS_ON_ENTRY, late_ramstage_led, NULL);
+
+/*
+ * Re-apply OEM MSI 4-register NCT6687D AC Power Loss S0 state after generic
+ * nct6687d_init() runs in BS_DEV_INIT (generic superio.c writes 0x40 to LDN 0x0a
+ * reg 0xeb for Last State, whereas MSI's hardware power-latch circuit uses 0x60
+ * paired with LDN 0x0a 0xe7/0xec and LDN 0x0d 0xf0).
+ */
+static void restore_oem_sio_power_loss_latch(void *unused)
+{
+	const unsigned int ac_mode = get_uint_option("power_on_after_fail",
+						     CONFIG_MAINBOARD_POWER_FAILURE_STATE);
+
+	outb(0x87, SIO_PORT);
+	outb(0x87, SIO_PORT);
+
+	pnp_write_index(SIO_PORT, 0x07, NCT6687D_ACPI);
+	const uint8_t eb = pnp_read_index(SIO_PORT, 0xeb);
+	const uint8_t e7 = pnp_read_index(SIO_PORT, 0xe7);
+	const uint8_t ec = pnp_read_index(SIO_PORT, 0xec);
+
+	pnp_write_index(SIO_PORT, 0x07, NCT6687D_SLEEP_PWR);
+	const uint8_t f0 = pnp_read_index(SIO_PORT, 0xf0);
+
+	const struct ms7d98_ac_loss_regs ac =
+		ms7d98_calc_ac_loss_regs(ac_mode, false, eb, e7, ec, f0);
+
+	pnp_write_index(SIO_PORT, 0x07, NCT6687D_ACPI);
+	pnp_write_index(SIO_PORT, 0xeb, ac.ldn_a_eb);
+	pnp_write_index(SIO_PORT, 0xe7, ac.ldn_a_e7);
+	pnp_write_index(SIO_PORT, 0xec, ac.ldn_a_ec);
+
+	pnp_write_index(SIO_PORT, 0x07, NCT6687D_SLEEP_PWR);
+	pnp_write_index(SIO_PORT, 0xf0, ac.ldn_d_f0);
+
+	outb(0xaa, SIO_PORT);
+}
+
+BOOT_STATE_INIT_ENTRY(BS_DEV_INIT, BS_ON_EXIT, restore_oem_sio_power_loss_latch, NULL);
+
+static void check_chassis_intrusion(void *unused)
+{
+	const unsigned int mode = get_uint_option("chassis_intrusion", 0);
+	if (mode == 0)
+		return;
+
+	struct chipset_power_state *ps = pmc_get_power_state();
+	const bool latched = (ps && (ps->tco2_sts & TCO2_INTRD_DET)) ||
+			     (tco_read_reg(TCO2_STS) & TCO2_INTRD_DET);
+
+	if (mode == 1 && latched) {
+		printk(BIOS_WARNING, "CHASSIS: JCI1 chassis intrusion detected!\n");
+		for (int i = 0; i < 3; i++) {
+			beep(1200, 80);
+			mdelay(60);
+		}
+		tco_write_reg(TCO2_STS, TCO2_INTRD_DET);
+	} else if (mode == 2) {
+		printk(BIOS_INFO, "CHASSIS: Resetting JCI1 TCO2_STS intrusion latch\n");
+		tco_write_reg(TCO2_STS, TCO2_INTRD_DET);
+		if (ps)
+			ps->tco2_sts &= ~TCO2_INTRD_DET;
+	}
+}
+
+BOOT_STATE_INIT_ENTRY(BS_POST_DEVICE, BS_ON_ENTRY, check_chassis_intrusion, NULL);
+
+/*
+ * 4-LED hardware progress milestone #3 (Payload handoff):
+ * All 4 EZ Debug LEDs OFF right as coreboot jumps into 64-bit EDK2 UEFI Payload.
+ */
+static void memory_works(void *unused)
+{
+	gpio_output(GPP_H23, 1);
+	gpio_output(GPP_H20, 1);
+	mem_recovery_success();
+	peg_gen5_success();
+
+	if (get_uint_option("post_beep", 0))
+		beep(1000, 100);
+}
+
+BOOT_STATE_INIT_ENTRY(BS_PAYLOAD_BOOT, BS_ON_ENTRY, memory_works, NULL);
+
+static void log_pch_rp_endpoint(unsigned int devfn, const char *tag)
+{
+	const struct device *rp = pcidev_path_on_root(devfn);
+	if (!rp || !rp->enabled || pci_read_config16(rp, PCI_VENDOR_ID) == 0xffff) {
+		printk(BIOS_INFO, "%s: root port 00:%02x.%u not active\n",
+		       tag, PCI_SLOT(devfn), PCI_FUNC(devfn));
+		return;
+	}
+	size_t cap = pci_find_capability(rp, PCI_CAP_ID_PCIE);
+	uint16_t lnksta = cap ? pci_read_config16(rp, cap + PCI_EXP_LNKSTA) : 0;
+	const struct device *ep = rp->downstream ? rp->downstream->children : NULL;
+	uint16_t vid = ep ? pci_read_config16(ep, PCI_VENDOR_ID) : 0xffff;
+	uint16_t did = ep ? pci_read_config16(ep, PCI_DEVICE_ID) : 0xffff;
+	printk(BIOS_INFO, "%s: 00:%02x.%u DLLLA=%u Gen%u x%u endpoint=%04x:%04x\n",
+	       tag, PCI_SLOT(devfn), PCI_FUNC(devfn),
+	       !!(lnksta & PCI_EXP_LNKSTA_DLLLA),
+	       lnksta & 0xf, (lnksta >> 4) & 0x3f, vid, did);
+}
+
+static void onboard_nic_link_log(void *unused)
+{
+	log_pch_rp_endpoint(PCH_DEVFN_PCIE1, "LAN");
+	/* When PcieRpFunctionSwap=1, physical RP15 (00:1d.6) swaps onto 00:1d.0 */
+	log_pch_rp_endpoint(PCH_DEVFN_PCIE9, "WIFI");
+}
+
+BOOT_STATE_INIT_ENTRY(BS_DEV_ENUMERATE, BS_ON_EXIT, onboard_nic_link_log, NULL);
+
+enum peg_link {
+	PEG_LINK_OK,
+	PEG_LINK_DEGRADED,
+	PEG_LINK_DOWN,
+};
+
+static enum peg_link peg_link_state(void)
+{
+	const struct device *rp = pcidev_path_on_root(SA_DEVFN_CPU_PCIE1_0);
+	const struct device *ep;
+	size_t cap, ep_cap;
+
+	/* FSP hides the port if nothing answered behind it */
+	if (!rp || !rp->enabled || pci_read_config16(rp, PCI_VENDOR_ID) == 0xffff)
+		return PEG_LINK_DOWN;
+
+	cap = pci_find_capability(rp, PCI_CAP_ID_PCIE);
+	if (!cap)
+		return PEG_LINK_DOWN;
+
+	const uint16_t lnksta = pci_read_config16(rp, cap + PCI_EXP_LNKSTA);
+	const uint32_t lnkcap = pci_read_config32(rp, cap + PCI_EXP_LNKCAP);
+
+	if (!(lnksta & PCI_EXP_LNKSTA_DLLLA)) {
+		/* An empty slot is fine if slot presence detect reports empty */
+		if ((pci_read_config16(rp, cap + PCI_EXP_FLAGS) & PCI_EXP_FLAGS_SLOT) &&
+		    !(pci_read_config16(rp, cap + PCI_EXP_SLTSTA) & PCI_EXP_SLTSTA_PDS))
+			return PEG_LINK_OK;
+		return PEG_LINK_DOWN;
+	}
+
+	ep = rp->downstream ? rp->downstream->children : NULL;
+	if (!ep || pci_read_config16(ep, PCI_VENDOR_ID) == 0xffff)
+		return PEG_LINK_DOWN;
+
+	ep_cap = pci_find_capability(ep, PCI_CAP_ID_PCIE);
+	if (!ep_cap)
+		return PEG_LINK_OK;
+
+	const uint32_t ep_lnkcap = pci_read_config32(ep, ep_cap + PCI_EXP_LNKCAP);
+	const unsigned int speed = lnksta & 0xf;
+	const unsigned int width = (lnksta >> 4) & 0x3f;
+	const unsigned int max_speed = MIN(lnkcap & 0xf, ep_lnkcap & 0xf);
+	const unsigned int max_width = MIN((lnkcap >> 4) & 0x3f, (ep_lnkcap >> 4) & 0x3f);
+
+	printk(BIOS_INFO, "PEG: link is Gen%u x%u, both ends support Gen%u x%u\n",
+	       speed, width, max_speed, max_width);
+
+	if (speed < max_speed || width < max_width)
+		return PEG_LINK_DEGRADED;
+
+	return PEG_LINK_OK;
+}
+
+static void peg_link_check(void *unused)
+{
+	if (!peg_gen5_pending())
+		return;
+
+	switch (peg_link_state()) {
+	case PEG_LINK_OK:
+		break;
+	case PEG_LINK_DEGRADED:
+		printk(BIOS_WARNING, "PEG: degraded link, using Gen4 from the next boot on\n");
+		peg_gen5_link_failed();
+		break;
+	case PEG_LINK_DOWN:
+		printk(BIOS_ERR, "PEG: no link with Gen5 allowed, resetting to use Gen4\n");
+		peg_gen5_link_failed();
+		full_reset();
+		break;
+	}
+}
+
+BOOT_STATE_INIT_ENTRY(BS_DEV_ENUMERATE, BS_ON_EXIT, peg_link_check, NULL);
+
+#if CONFIG(GENERATE_SMBIOS_TABLES)
+u8 smbios_mainboard_feature_flags(void)
+{
+	return SMBIOS_FEATURE_FLAGS_HOSTING_BOARD | SMBIOS_FEATURE_FLAGS_REPLACEABLE;
+}
+
+smbios_wakeup_type smbios_system_wakeup_type(void)
+{
+	return SMBIOS_WAKEUP_TYPE_POWER_SWITCH;
+}
+
+const char *smbios_system_sku(void)
+{
+	return "PRO B760-VC WIFI HS BULK (MS-7D98)";
+}
+
+smbios_enclosure_type smbios_mainboard_enclosure_type(void)
+{
+	return SMBIOS_ENCLOSURE_DESKTOP;
+}
+
+static const struct port_information smbios_type8_info[] = {
+	{ "PS2_USB1", CONN_NONE, "Keyboard", CONN_PS_2, TYPE_KEYBOARD_PORT },
+	{ "PS2_USB1", CONN_NONE, "PS2Mouse", CONN_PS_2, TYPE_MOUSE_PORT },
+	{ "PS2_USB1", CONN_NONE, "USB 2.0 Type-A Left", CONN_ACCESS_BUS_USB, TYPE_USB },
+	{ "PS2_USB1", CONN_NONE, "USB 2.0 Type-A Right", CONN_ACCESS_BUS_USB, TYPE_USB },
+	{ "DP_HDMI1", CONN_NONE, "DisplayPort", CONN_OTHER, TYPE_VIDEO_PORT },
+	{ "DP_HDMI1", CONN_NONE, "HDMI", CONN_OTHER, TYPE_VIDEO_PORT },
+	{ "USB_TYPEC1", CONN_NONE, "USB 3.2 Gen2 Type-C", CONN_USB_TYPE_C, TYPE_USB },
+	{ "LAN_USB1", CONN_NONE, "2.5GbE RJ45 (RTL8125)", CONN_RJ_45, TYPE_NETWORK_PORT },
+	{ "LAN_USB1", CONN_NONE, "USB 3.2 Gen2 Type-A Left", CONN_ACCESS_BUS_USB, TYPE_USB },
+	{ "LAN_USB1", CONN_NONE, "USB 3.2 Gen2 Type-A Right", CONN_ACCESS_BUS_USB, TYPE_USB },
+	{ "USB2_REAR", CONN_NONE, "USB 2.0 Type-A Bottom Left", CONN_ACCESS_BUS_USB, TYPE_USB },
+	{ "USB2_REAR", CONN_NONE, "USB 2.0 Type-A Bottom Right", CONN_ACCESS_BUS_USB, TYPE_USB },
+	{ "WIFI_ANT1", CONN_NONE, "Wi-Fi 6E / Bluetooth Antenna", CONN_OTHER, TYPE_OTHER_PORT },
+	{ "AUDIO1", CONN_NONE, "Rear HD Audio (ALC897)", CONN_MINI_JACK_HEADPHONES, TYPE_AUDIO_PORT },
+	{ "SATA5", CONN_SAS_SATA, "", CONN_NONE, TYPE_SATA },
+	{ "SATA6", CONN_SAS_SATA, "", CONN_NONE, TYPE_SATA },
+	{ "SATA7", CONN_SAS_SATA, "", CONN_NONE, TYPE_SATA },
+	{ "SATA8", CONN_SAS_SATA, "", CONN_NONE, TYPE_SATA },
+	{ "JUSB1 - Front USB 3.2 Gen1 Type-C", CONN_OTHER, "", CONN_NONE, TYPE_USB },
+	{ "JUSB2 - Front USB 3.2 Gen1", CONN_OTHER, "", CONN_NONE, TYPE_USB },
+	{ "JUSB3 - Internal USB 2.0", CONN_OTHER, "", CONN_NONE, TYPE_USB },
+	{ "JUSB4 - Internal USB 2.0", CONN_OTHER, "", CONN_NONE, TYPE_USB },
+	{ "JCOM1 - Serial Port", CONN_9_PIN_DUAL_INLINE, "", CONN_NONE, TYPE_SERIAL_PORT_16550A_COMPATIBLE },
+	{ "JLPT1 - Parallel Port", CONN_25_PIN_DUAL_INLINE, "", CONN_NONE, TYPE_PARALLEL_PORT_ECP_EPP },
+	{ "JTPM1 - TPM Module", CONN_OTHER, "", CONN_NONE, TYPE_OTHER_PORT },
+	{ "JCI1 - Chassis Intrusion", CONN_OTHER, "", CONN_NONE, TYPE_OTHER_PORT },
+	{ "JAUD1 - Front Panel Audio", CONN_OTHER, "", CONN_NONE, TYPE_AUDIO_PORT },
+	{ "JFP1 - Front Panel Switches & LEDs", CONN_OTHER, "", CONN_NONE, TYPE_OTHER_PORT },
+	{ "JFP2 - PC Speaker / Buzzer", CONN_OTHER, "", CONN_NONE, TYPE_OTHER_PORT },
+	{ "JBAT1 - Clear CMOS", CONN_OTHER, "", CONN_NONE, TYPE_OTHER_PORT },
+	{ "JRGB1 - 12V RGB LED", CONN_OTHER, "", CONN_NONE, TYPE_OTHER_PORT },
+	{ "JARGB_V2_1 - 5V ARGB LED", CONN_OTHER, "", CONN_NONE, TYPE_OTHER_PORT },
+	{ "JARGB_V2_2 - 5V ARGB LED", CONN_OTHER, "", CONN_NONE, TYPE_OTHER_PORT },
+	{ "CPU_FAN1", CONN_OTHER, "", CONN_NONE, TYPE_OTHER_PORT },
+	{ "PUMP_FAN1", CONN_OTHER, "", CONN_NONE, TYPE_OTHER_PORT },
+	{ "SYS_FAN1", CONN_OTHER, "", CONN_NONE, TYPE_OTHER_PORT },
+	{ "SYS_FAN2", CONN_OTHER, "", CONN_NONE, TYPE_OTHER_PORT },
+	{ "SYS_FAN3", CONN_OTHER, "", CONN_NONE, TYPE_OTHER_PORT },
+	{ "SYS_FAN4", CONN_OTHER, "", CONN_NONE, TYPE_OTHER_PORT },
+	{ "SYS_FAN5", CONN_OTHER, "", CONN_NONE, TYPE_OTHER_PORT },
+};
+
+static int write_onboard_type41(unsigned long *current, int *handle, const char *name,
+				u8 dev_type, u8 instance, bool enabled,
+				u8 bus, u8 slot, u8 func)
+{
+	struct smbios_type41 *t = smbios_carve_table(*current,
+						     SMBIOS_ONBOARD_DEVICES_EXTENDED_INFORMATION,
+						     sizeof(*t), *handle);
+
+	t->reference_designation = smbios_add_string(t->eos, name);
+	t->device_type = dev_type;
+	t->device_status = enabled ? 1 : 0;
+	t->device_type_instance = instance;
+	t->segment_group_number = enabled ? 0 : 0xffff;
+	t->bus_number = enabled ? bus : 0xff;
+	t->device_number = enabled ? slot : 0x1f;
+	t->function_number = enabled ? func : 0x7;
+
+	const int len = smbios_full_table_len(&t->header, t->eos);
+	*current += len;
+	*handle += 1;
+	return len;
+}
+
+static bool probe_rp_endpoint_bus(unsigned int rp_devfn, u8 *out_bus)
+{
+	const struct device *rp = pcidev_path_on_root(rp_devfn);
+
+	if (!rp || !rp->enabled || pci_read_config16(rp, PCI_VENDOR_ID) == 0xffff)
+		return false;
+	if (!rp->downstream || !rp->downstream->children)
+		return false;
+	if (pci_read_config16(rp->downstream->children, PCI_VENDOR_ID) == 0xffff)
+		return false;
+
+	*out_bus = rp->downstream->secondary;
+	return true;
+}
+
+static int mainboard_smbios_data(struct device *dev, int *handle, unsigned long *current)
+{
+	if (dev->path.type != DEVICE_PATH_ROOT)
+		return 0;
+
+	int len = smbios_write_type8(current, handle, smbios_type8_info,
+				     ARRAY_SIZE(smbios_type8_info));
+
+	u8 lan_bus = 0xff;
+	const bool lan_ok = probe_rp_endpoint_bus(PCH_DEVFN_PCIE1, &lan_bus);
+	if (!lan_ok)
+		len += write_onboard_type41(current, handle, "Onboard - RTL8125 2.5GbE Ethernet",
+					    SMBIOS_DEVICE_TYPE_ETHERNET, 1, false, 0xff, 0, 0);
+
+	u8 wifi_bus = 0xff;
+	const bool wifi_ok = probe_rp_endpoint_bus(PCH_DEVFN_PCIE9, &wifi_bus) ||
+			     probe_rp_endpoint_bus(PCH_DEVFN_PCIE15, &wifi_bus);
+	len += write_onboard_type41(current, handle, "Onboard - RTL8852CE Wi-Fi 6E",
+				    SMBIOS_DEVICE_TYPE_WIRELESS_LAN, 1, wifi_ok, wifi_bus, 0, 0);
+
+	const bool sata_ok = is_devfn_enabled(PCH_DEVFN_SATA);
+	if (!sata_ok)
+		len += write_onboard_type41(current, handle, "Onboard - SATA AHCI Controller",
+					    SMBIOS_DEVICE_TYPE_SATA, 1, false,
+					    0, PCI_SLOT(PCH_DEVFN_SATA), PCI_FUNC(PCH_DEVFN_SATA));
+
+	const bool hda_ok = is_devfn_enabled(PCH_DEVFN_HDA);
+	len += write_onboard_type41(current, handle, "Onboard - Realtek ALC897 HD Audio",
+				    SMBIOS_DEVICE_TYPE_SOUND, 1, hda_ok,
+				    0, PCI_SLOT(PCH_DEVFN_HDA), PCI_FUNC(PCH_DEVFN_HDA));
+
+	const bool xhci_ok = is_devfn_enabled(PCH_DEVFN_XHCI);
+	len += write_onboard_type41(current, handle, "Onboard - USB 3.2 xHCI Controller",
+				    SMBIOS_DEVICE_TYPE_OTHER, 1, xhci_ok,
+				    0, PCI_SLOT(PCH_DEVFN_XHCI), PCI_FUNC(PCH_DEVFN_XHCI));
+
+	return len;
+}
+#endif
+
+static void mainboard_enable(struct device *dev)
+{
+#if CONFIG(GENERATE_SMBIOS_TABLES)
+	if (dev->ops)
+		dev->ops->get_smbios_data = mainboard_smbios_data;
+#endif
+}
+
+struct chip_operations mainboard_ops = {
+	.init = init_mainboard,
+	.enable_dev = mainboard_enable,
+};
+
+void mainboard_update_soc_chip_config(struct soc_intel_alderlake_config *config)
+{
+	/*
+	 * Keep usb2_ports[10] (1462:7d98 Mystic Light MCU) connected unless the
+	 * dedicated USB-port disconnect option is turned off, because the MCU stays
+	 * powered on +5V_DUAL and EDK2 needs USB access to send OEM 01 BB .. 00/01
+	 * when "mystic_light_usb" turns the RGB LEDs off or on.
+	 */
+	if (!get_uint_option("mystic_light_usb_port", 1)) {
+		printk(BIOS_INFO, "LED: Disconnecting Mystic Light USB2 Port 10 (1462:7d98)\n");
+		config->usb2_ports[10].enable = 0;
+	}
+
+	const unsigned int wifi_mode = get_uint_option("onboard_wifi", 1);
+	if (!ms7d98_bt_usb_enabled(wifi_mode)) {
+		printk(BIOS_INFO, "WIFI: Disabling M.2 Wi-Fi Bluetooth USB port (usb2_ports[13])\n");
+		config->usb2_ports[13].enable = 0;
+	}
+
+	/* Intel SpeedStep (EIST) & Speed Shift (HWP) */
+	config->eist_enable = get_uint_option("eist_hwp", 1) != 0;
+
+	/* CPU Max Temperature Limit -> TCC Activation Offset */
+	const unsigned int max_temp_c = get_uint_option("cpu_max_temp_c", 100);
+	config->tcc_offset = ms7d98_calc_tcc_offset(max_temp_c, 100);
+	if (config->tcc_offset)
+		printk(BIOS_INFO, "THERMAL: CPU Max Temp %u C -> TCC offset %u\n",
+		       max_temp_c, config->tcc_offset);
+
+	/* VR Acoustic Noise Mitigation & Slew Rate */
+	const unsigned int acoustic = get_uint_option("vr_acoustic_mode", 0);
+	if (acoustic >= 1 && acoustic <= 4) {
+		config->acoustic_noise_mitigation = 1;
+		for (int d = 0; d < NUM_VR_DOMAINS; d++) {
+			config->fast_pkg_c_ramp_disable[d] = 1;
+			config->slow_slew_rate[d] = (uint8_t)(acoustic - 1U);
+		}
+		printk(BIOS_INFO, "VR: Acoustic Noise Mitigation enabled (SlowSlewRate=%u)\n",
+		       acoustic - 1U);
+	}
+
+	const unsigned int cooler = get_uint_option("cpu_cooler_profile",
+						    MS7D98_COOLER_INTEL_DEFAULT);
+	const unsigned int custom_pl1 = get_uint_option("custom_pl1_watts", 0);
+	const unsigned int custom_pl2 = get_uint_option("custom_pl2_watts", 0);
+
+	if (cooler != MS7D98_COOLER_INTEL_DEFAULT) {
+		for (size_t i = 0; i < ARRAY_SIZE(config->power_limits_config); i++) {
+			struct soc_power_limits_config *pl = &config->power_limits_config[i];
+			if (!pl->tdp_pl1_override && !pl->tdp_pl2_override)
+				continue;
+			ms7d98_resolve_cooler_pl(cooler, custom_pl1, custom_pl2,
+						 pl->tdp_pl1_override, pl->tdp_pl2_override,
+						 &pl->tdp_pl1_override, &pl->tdp_pl2_override);
+		}
+		printk(BIOS_INFO, "COOLER: Applied MSI CPU Cooler Tuning profile %u\n", cooler);
+	}
+}
+
+void mainboard_silicon_init_params(FSP_S_CONFIG *params)
+{
+	const struct device *igd = pcidev_path_on_root(SA_DEVFN_IGD);
+	const bool in_recovery = mem_recovery_level() != MEM_LEVEL_USER;
+
+	if (!igd || !igd->enabled || pci_read_config16(igd, PCI_VENDOR_ID) == 0xffff) {
+		params->PeiGraphicsPeimInit = 0;
+		params->GraphicsConfigPtr = 0;
+	}
+
+	/*
+	 * Keep PCH root-port function swapping ENABLED (1, matching FSP-S default
+	 * and stock MSI E7D98IMS.C70): M2_3 Wi-Fi (RTL8852CE) sits on physical
+	 * PCH RP15 (00:1d.6) while RP9..RP14 (00:1d.0..5) are disabled.
+	 */
+	params->PcieRpFunctionSwap = 1;
+	params->CpuPcieRpFunctionSwap = 0;
+
+	/* Enable front-panel SATA Activity LED (GPP_E8 NF1 SATA_LEDB) & OEM PCH policy */
+	params->SataLedEnable = 1;
+	params->UsbPdoProgramming = 1;
+	params->PchLegacyIoLowLatency = 1;
+	params->PchDmiAspmCtrl = 0;
+
+	if (get_uint_option("sata_hotplug", 0)) {
+		static const uint8_t sata_ports[] = { 0, 1, 4, 5, 6, 7 };
+		for (size_t i = 0; i < ARRAY_SIZE(sata_ports); i++)
+			params->SataPortsHotPlug[sata_ports[i]] = 1;
+	}
+
+	if (get_uint_option("vmd_enable", 0)) {
+		params->VmdEnable = 1;
+		params->VmdGlobalMapping = 1;
+	}
+
+	/* CPU Cooler IccMax & CPU Lite Load AC/DC Undervolting */
+	const unsigned int cooler = get_uint_option("cpu_cooler_profile",
+						    MS7D98_COOLER_INTEL_DEFAULT);
+	params->IccMax[VR_DOMAIN_IA] =
+		ms7d98_resolve_cooler_icc_max_quarter_amp(cooler, params->IccMax[VR_DOMAIN_IA]);
+
+	uint16_t ac_ll = params->AcLoadline[VR_DOMAIN_IA];
+	uint16_t dc_ll = params->DcLoadline[VR_DOMAIN_IA];
+	const unsigned int lite_mode = get_uint_option("cpu_lite_load", MS7D98_LITE_LOAD_AUTO);
+	if (ms7d98_resolve_cpu_lite_load(lite_mode,
+					 get_uint_option("cpu_ac_loadline", 0),
+					 get_uint_option("cpu_dc_loadline", 0),
+					 in_recovery, ac_ll, dc_ll, &ac_ll, &dc_ll)) {
+		params->AcLoadline[VR_DOMAIN_IA] = ac_ll;
+		params->DcLoadline[VR_DOMAIN_IA] = dc_ll;
+		printk(BIOS_INFO,
+		       "VR: CPU Lite Load mode %u -> AC=%u.%02u mOhm, DC=%u.%02u mOhm\n",
+		       lite_mode, ac_ll / 100U, ac_ll % 100U, dc_ll / 100U, dc_ll % 100U);
+	}
+
+	const unsigned int vlimit_mv = get_uint_option("cpu_vr_vlimit_mv", 0);
+	if (!in_recovery && vlimit_mv >= 1250 && vlimit_mv <= 1650) {
+		params->VrVoltageLimit[VR_DOMAIN_IA] = (uint16_t)vlimit_mv;
+		printk(BIOS_INFO, "VR: Capping IA VR Voltage Limit at %u mV\n", vlimit_mv);
+	}
+
+	/* Fine-grained CPU Silicon Power & Thermal Controls */
+	params->TurboMode = get_uint_option("turbo_mode", 1) ? 1 : 0;
+
+	if (!get_uint_option("eist_hwp", 1)) {
+		params->Eist = 0;
+		params->Hwp = 0;
+		params->EnergyEfficientPState = 0;
+		params->EnergyEfficientTurbo = 0;
+	}
+
+	if (params->TccActivationOffset > 0)
+		params->TccOffsetClamp = 1;
+
+	if (!get_uint_option("cpu_cstates", 1)) {
+		params->Cx = 0;
+		params->C1e = 0;
+		params->C1StateAutoDemotion = 0;
+		params->PkgCStateDemotion = 0;
+		params->PkgCStateLimit = LIMIT_C0_C1;
+	} else {
+		params->C1e = get_uint_option("cpu_c1e", 1) ? 1 : 0;
+		const unsigned int pkg_limit = get_uint_option("pkg_cstate_limit", 0xfe);
+		if (pkg_limit != 0xfe)
+			params->PkgCStateLimit = (uint8_t)pkg_limit;
+	}
+
+	/*
+	 * Optional PCIe in-band ASPM (L0s / L1 / L0s+L1). Clock PM and L1.1/L1.2
+	 * Substates remain disabled because all 9 board PCIe clocks are free-running
+	 * without SRCCLKREQ# routing.
+	 */
+	const unsigned int aspm = get_uint_option("pcie_aspm_mode", 0);
+	if (aspm >= 1 && aspm <= 3) {
+		for (size_t i = 0; i < ARRAY_SIZE(params->CpuPcieRpAspm); i++) {
+			params->CpuPcieRpAspm[i] = (uint8_t)aspm;
+			params->CpuPcieRpL1Substates[i] = 0;
+			params->CpuPcieRpEnableCpm[i] = 0;
+		}
+		for (size_t i = 0; i < ARRAY_SIZE(params->PcieRpAspm); i++) {
+			params->PcieRpAspm[i] = (uint8_t)aspm;
+			params->PcieRpL1Substates[i] = 0;
+			params->PcieRpEnableCpm[i] = 0;
+		}
+		printk(BIOS_INFO, "PCIE: Applied in-band ASPM mode %u across root ports\n", aspm);
+	}
+}

@@ -1,0 +1,48 @@
+From 998a4687588af77e05df7f430c0ca53d65bb23e2 Mon Sep 17 00:00:00 2001
+From: Jacky Siu <siujacky@gmail.com>
+Date: Wed, 30 Dec 2026 23:13:30 -0800
+Subject: [PATCH] soc/intel/alderlake: Guard panel poll on -F CPUs
+
+On desktop -F and -KF processors without an integrated GPU (00:02.0),
+pci_s_read_config32(SA_DEV_IGD, PCI_BASE_ADDRESS_0) returns 0xffffffff.
+Masking PCI_BASE_ADDRESS_MEM_ATTR_MASK leaves 0xfffffff0, and adding
+PCH_PP_STATUS (0xc7200) wraps 32-bit ramstage pointer arithmetic around
+4 GiB to 0x000c71f0, reading low memory and logging a spurious panel
+power-cycle error.
+
+Verify that SA_DEV_IGD is present and BAR0 is assigned before polling
+PCH_PP_STATUS.
+
+TEST=Boot MSI PRO B760-VC WIFI (MS-7D98) with i7-14700KF + discrete GPU
+and confirm the spurious "Panel power cycle is still active" error is
+gone in cbmem -1.
+
+Change-Id: Ib30b9596d0822187c4186cae15b5cd42c13eadfc
+Signed-off-by: Jacky Siu <siujacky@gmail.com>
+---
+ src/soc/intel/alderlake/fsp_params.c | 8 +++++++-
+ 1 file changed, 7 insertions(+), 1 deletion(-)
+
+diff --git a/src/soc/intel/alderlake/fsp_params.c b/src/soc/intel/alderlake/fsp_params.c
+index d95d84ca38..ca3196e211 100644
+--- a/src/soc/intel/alderlake/fsp_params.c
++++ b/src/soc/intel/alderlake/fsp_params.c
+@@ -1413,8 +1413,14 @@ static void wait_for_panel_power_cycle_done(const struct soc_intel_alderlake_con
+ 	if (!CONFIG(RUN_FSP_GOP))
+ 		return;
+ 
++	if (pci_s_read_config16(SA_DEV_IGD, PCI_VENDOR_ID) == 0xffff)
++		return;
++
+ 	bar0 = pci_s_read_config32(SA_DEV_IGD, PCI_BASE_ADDRESS_0);
+-	mmio = (void *)(bar0 & ~PCI_BASE_ADDRESS_MEM_ATTR_MASK);
++	if (bar0 == 0xffffffff || bar0 == 0)
++		return;
++
++	mmio = (void *)(uintptr_t)(bar0 & ~PCI_BASE_ADDRESS_MEM_ATTR_MASK);
+ 	if (!mmio)
+ 		return;
+ 
+-- 
+2.56.1
+

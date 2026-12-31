@@ -1,0 +1,31 @@
+name: Firmware Unit Tests & Lint
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  unit-tests-and-lint:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Verify zero binary blobs or secrets tracked in git
+        run: |
+          ! git ls-files | grep -iE '\.(rom|bin|efi|vbt|key|pem)$'
+
+      - name: Run 79 Host C Firmware Unit Tests (Layer 4)
+        run: bash tests/run_unit_tests.sh
+
+      - name: Syntax-check Python verification and extraction tools
+        run: |
+          python3 -m py_compile \
+            tools/extract_blobs_from_msi_c70.py \
+            tools/assemble_image.py \
+            tools/build_and_test_10_versions.py \
+            tests/verify_rom.py \
+            tests/verify_gpio_live.py \
+            tests/verify_emulation_and_splice.py

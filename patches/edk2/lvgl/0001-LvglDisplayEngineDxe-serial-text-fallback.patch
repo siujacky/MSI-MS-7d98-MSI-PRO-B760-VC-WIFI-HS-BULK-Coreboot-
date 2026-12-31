@@ -1,0 +1,419 @@
+diff --git a/LvglDisplayEngineDxe/LvglDisplayEngineDxe.c b/LvglDisplayEngineDxe/LvglDisplayEngineDxe.c
+index 345ab70..2e79871 100644
+--- a/LvglDisplayEngineDxe/LvglDisplayEngineDxe.c
++++ b/LvglDisplayEngineDxe/LvglDisplayEngineDxe.c
+@@ -1,10 +1,12 @@
+ /** @file
+-  LVGL-based Display Engine DXE driver.
++  LVGL-based Display Engine DXE driver with automatic Text/Serial fallback.
+ 
+   Produces EDKII_FORM_DISPLAY_ENGINE_PROTOCOL so that SetupBrowserDxe can
+-  call FormDisplay(), ExitDisplay(), and ConfirmDataChange().  FormDisplay()
+-  delegates to LvglFormRenderer which builds LVGL widgets from the
+-  FORM_DISPLAY_ENGINE_FORM structure and runs the LVGL event loop.
++  call FormDisplay(), ExitDisplay(), and ConfirmDataChange(). When the user
++  selects Classic Text UI ("bios_ui_mode" == 2), when an active JCOM1 serial
++  terminal is attached in Auto mode ("bios_ui_mode" == 0), or when no GOP
++  framebuffer is present (headless boot), transparently delegates to stock
++  DisplayEngineDxe's fallback protocol.
+ 
+   Copyright (c) 2024-2026, Hamit Karaca. All rights reserved.<BR>
+   SPDX-License-Identifier: BSD-2-Clause-Patent
+@@ -12,33 +14,159 @@
+ **/
+ 
+ #include <Uefi.h>
++#include <Guid/GlobalVariable.h>
+ #include <Library/UefiBootServicesTableLib.h>
++#include <Library/UefiRuntimeServicesTableLib.h>
++#include <Library/DevicePathLib.h>
+ #include <Library/DebugLib.h>
+ #include <Library/BaseMemoryLib.h>
+ #include <Library/MemoryAllocationLib.h>
++#include <Library/LvglLib.h>
++#include <Protocol/DevicePath.h>
+ #include <Protocol/DisplayProtocol.h>
+ #include <Protocol/FormBrowserEx.h>
+ #include "LvglFormRenderer.h"
+ 
+-//
+-// Private data
+-//
++extern EFI_GUID  gEficorebootNvDataGuid;
++
+ #define LVGL_DISPLAY_ENGINE_SIGNATURE  SIGNATURE_32 ('L', 'D', 'E', 'N')
+ 
++STATIC EFI_GUID  mFallbackFormDisplayEngineGuid = {
++  0x7d98f001, 0x1462, 0x4c70, { 0x9d, 0x98, 0x7d, 0x98, 0x00, 0x00, 0xf0, 0x01 }
++};
++STATIC EFI_GUID  mFallbackHiiPopupGuid = {
++  0x7d98f002, 0x1462, 0x4c70, { 0x9d, 0x98, 0x7d, 0x98, 0x00, 0x00, 0xf0, 0x02 }
++};
++
+ typedef struct {
+   UINT32                                Signature;
+   EFI_HANDLE                            Handle;
+   EDKII_FORM_DISPLAY_ENGINE_PROTOCOL    Protocol;
+ } LVGL_DISPLAY_ENGINE_PRIVATE_DATA;
+ 
+-STATIC LVGL_DISPLAY_ENGINE_PRIVATE_DATA  mPrivateData;
++STATIC LVGL_DISPLAY_ENGINE_PRIVATE_DATA    mPrivateData;
++STATIC EDKII_FORM_DISPLAY_ENGINE_PROTOCOL  *mFallbackEngine = NULL;
++STATIC EFI_HII_POPUP_PROTOCOL              *mFallbackPopup  = NULL;
++STATIC BOOLEAN                             mUsingFallback   = FALSE;
++
++STATIC
++VOID
++LocateFallbackEngine (
++  VOID
++  )
++{
++  if (mFallbackEngine == NULL) {
++    gBS->LocateProtocol (
++           &mFallbackFormDisplayEngineGuid,
++           NULL,
++           (VOID **)&mFallbackEngine
++           );
++  }
++
++  if (mFallbackPopup == NULL) {
++    gBS->LocateProtocol (
++           &mFallbackHiiPopupGuid,
++           NULL,
++           (VOID **)&mFallbackPopup
++           );
++  }
++}
++
++STATIC
++BOOLEAN
++IsUartPresentInConOut (
++  VOID
++  )
++{
++  EFI_STATUS                Status;
++  UINTN                     VarSize;
++  EFI_DEVICE_PATH_PROTOCOL  *ConOut;
++  EFI_DEVICE_PATH_PROTOCOL  *Instance;
++  EFI_DEVICE_PATH_PROTOCOL  *Next;
++  EFI_DEVICE_PATH_PROTOCOL  *Node;
++  UINTN                     InstanceSize;
++  BOOLEAN                   FoundUart;
++
++  VarSize = 0;
++  Status  = gRT->GetVariable (L"ConOut", &gEfiGlobalVariableGuid, NULL, &VarSize, NULL);
++  if ((Status != EFI_BUFFER_TOO_SMALL) || (VarSize == 0)) {
++    return FALSE;
++  }
++
++  ConOut = AllocatePool (VarSize);
++  if (ConOut == NULL) {
++    return FALSE;
++  }
++
++  FoundUart = FALSE;
++  Status    = gRT->GetVariable (L"ConOut", &gEfiGlobalVariableGuid, NULL, &VarSize, ConOut);
++  if (!EFI_ERROR (Status)) {
++    Next = ConOut;
++    while (Next != NULL) {
++      Instance = GetNextDevicePathInstance (&Next, &InstanceSize);
++      if (Instance == NULL) {
++        break;
++      }
++
++      for (Node = Instance; !IsDevicePathEnd (Node); Node = NextDevicePathNode (Node)) {
++        if ((DevicePathType (Node) == MESSAGING_DEVICE_PATH) &&
++            (DevicePathSubType (Node) == MSG_UART_DP))
++        {
++          FoundUart = TRUE;
++          break;
++        }
++      }
++
++      FreePool (Instance);
++      if (FoundUart) {
++        break;
++      }
++    }
++  }
++
++  FreePool (ConOut);
++  return FoundUart;
++}
++
++STATIC
++BOOLEAN
++ShouldUseFallbackTextEngine (
++  VOID
++  )
++{
++  EFI_STATUS  Status;
++  UINT64      UiMode;
++  UINTN       DataSize;
++
++  LocateFallbackEngine ();
++  if (mFallbackEngine == NULL) {
++    return FALSE;
++  }
++
++  UiMode   = 0;
++  DataSize = sizeof (UiMode);
++  Status   = gRT->GetVariable (
++                    L"bios_ui_mode",
++                    &gEficorebootNvDataGuid,
++                    NULL,
++                    &DataSize,
++                    &UiMode
++                    );
++  if (!EFI_ERROR (Status) && (DataSize > 0) && (UiMode == 2)) {
++    return TRUE;
++  }
++
++  if ((EFI_ERROR (Status) || (DataSize == 0) || (UiMode == 0)) && IsUartPresentInConOut ()) {
++    return TRUE;
++  }
++
++  if (EFI_ERROR (UefiLvglInit ())) {
++    return TRUE;
++  }
++
++  return FALSE;
++}
+ 
+-/**
+-  EFI_HII_POPUP_PROTOCOL.CreatePopup thunk -- delegates to the LVGL renderer's
+-  modal popup. In stock EDK2 this protocol is produced by DisplayEngineDxe;
+-  driver callbacks (e.g. SecureBootConfigDxe's "Reset Secure Boot Keys" Yes/No
+-  confirmation) locate it, so the LVGL engine must produce it too.
+-**/
+ STATIC
+ EFI_STATUS
+ EFIAPI
+@@ -51,6 +179,17 @@ LvglHiiPopupCreate (
+   OUT EFI_HII_POPUP_SELECTION  *UserSelection OPTIONAL
+   )
+ {
++  if (ShouldUseFallbackTextEngine () && (mFallbackPopup != NULL)) {
++    return mFallbackPopup->CreatePopup (
++                             mFallbackPopup,
++                             PopupStyle,
++                             PopupType,
++                             HiiHandle,
++                             Message,
++                             UserSelection
++                             );
++  }
++
+   return LvglHiiCreatePopup (PopupStyle, PopupType, HiiHandle, Message, UserSelection);
+ }
+ 
+@@ -59,14 +198,6 @@ STATIC EFI_HII_POPUP_PROTOCOL  mHiiPopup = {
+   LvglHiiPopupCreate
+ };
+ 
+-/**
+-  Display one form and return user input.
+-
+-  @param[in]  FormData        Form data to be displayed.
+-  @param[out] UserInputData   User input result.
+-
+-  @retval EFI_SUCCESS         Form displayed and user input captured.
+-**/
+ STATIC
+ EFI_STATUS
+ EFIAPI
+@@ -75,14 +206,15 @@ LvglFormDisplay (
+   OUT USER_INPUT                *UserInputData
+   )
+ {
+-  DEBUG ((DEBUG_INFO, "LvglDisplayEngine: FormDisplay() called -- FormId=0x%x\n", FormData->FormId));
++  if (ShouldUseFallbackTextEngine ()) {
++    mUsingFallback = TRUE;
++    return mFallbackEngine->FormDisplay (FormData, UserInputData);
++  }
+ 
++  mUsingFallback = FALSE;
+   return LvglRenderForm (FormData, UserInputData);
+ }
+ 
+-/**
+-  Exit display and clean up.
+-**/
+ STATIC
+ VOID
+ EFIAPI
+@@ -90,16 +222,14 @@ LvglExitDisplay (
+   VOID
+   )
+ {
+-  DEBUG ((DEBUG_INFO, "LvglDisplayEngine: ExitDisplay() called\n"));
++  if (mUsingFallback && (mFallbackEngine != NULL)) {
++    mFallbackEngine->ExitDisplay ();
++    return;
++  }
+ 
+   LvglRendererCleanup ();
+ }
+ 
+-/**
+-  Confirm how to handle changed data (submit / discard / none).
+-
+-  @return Action -- BROWSER_ACTION_SUBMIT, BROWSER_ACTION_DISCARD, or BROWSER_ACTION_NONE.
+-**/
+ STATIC
+ UINTN
+ EFIAPI
+@@ -107,19 +237,13 @@ LvglConfirmDataChange (
+   VOID
+   )
+ {
+-  DEBUG ((DEBUG_INFO, "LvglDisplayEngine: ConfirmDataChange() called\n"));
++  if (mUsingFallback && (mFallbackEngine != NULL)) {
++    return mFallbackEngine->ConfirmDataChange ();
++  }
+ 
+   return (UINTN)LvglRunConfirmPopup ();
+ }
+ 
+-/**
+-  Entry point -- install EDKII_FORM_DISPLAY_ENGINE_PROTOCOL.
+-
+-  @param[in] ImageHandle   Driver image handle.
+-  @param[in] SystemTable   Pointer to EFI System Table.
+-
+-  @retval EFI_SUCCESS      Protocol installed successfully.
+-**/
+ EFI_STATUS
+ EFIAPI
+ LvglDisplayEngineInit (
+@@ -129,12 +253,10 @@ LvglDisplayEngineInit (
+ {
+   EFI_STATUS  Status;
+ 
+-  DEBUG ((DEBUG_INFO, "LvglDisplayEngine: initializing\n"));
+-
+-  mPrivateData.Signature             = LVGL_DISPLAY_ENGINE_SIGNATURE;
+-  mPrivateData.Handle                = NULL;
+-  mPrivateData.Protocol.FormDisplay      = LvglFormDisplay;
+-  mPrivateData.Protocol.ExitDisplay      = LvglExitDisplay;
++  mPrivateData.Signature                  = LVGL_DISPLAY_ENGINE_SIGNATURE;
++  mPrivateData.Handle                     = NULL;
++  mPrivateData.Protocol.FormDisplay       = LvglFormDisplay;
++  mPrivateData.Protocol.ExitDisplay       = LvglExitDisplay;
+   mPrivateData.Protocol.ConfirmDataChange = LvglConfirmDataChange;
+ 
+   Status = gBS->InstallProtocolInterface (
+@@ -145,10 +267,6 @@ LvglDisplayEngineInit (
+                   );
+   ASSERT_EFI_ERROR (Status);
+ 
+-  //
+-  // Also produce EFI_HII_POPUP_PROTOCOL (normally produced by DisplayEngineDxe,
+-  // which we replace) so driver callbacks can raise Yes/No confirmations.
+-  //
+   Status = gBS->InstallProtocolInterface (
+                   &mPrivateData.Handle,
+                   &gEfiHiiPopupProtocolGuid,
+@@ -157,11 +275,6 @@ LvglDisplayEngineInit (
+                   );
+   ASSERT_EFI_ERROR (Status);
+ 
+-  //
+-  // Register F10 (Save) and F9 (Load Defaults) hotkeys, mirroring the
+-  // original DisplayEngineDxe that we replace. Without this, HotKeyListHead
+-  // is empty and F9/F10 have no effect.
+-  //
+   {
+     EDKII_FORM_BROWSER_EXTENSION_PROTOCOL  *FormBrowserEx;
+     EFI_INPUT_KEY                          HotKey;
+@@ -181,33 +294,18 @@ LvglDisplayEngineInit (
+     }
+   }
+ 
+-  DEBUG ((DEBUG_INFO, "LvglDisplayEngine: protocol installed\n"));
+-
+   return EFI_SUCCESS;
+ }
+ 
+-/**
+-  Unload handler -- uninstall the protocol.
+-
+-  @param[in] ImageHandle   Driver image handle.
+-
+-  @retval EFI_SUCCESS      Protocol uninstalled.
+-**/
+ EFI_STATUS
+ EFIAPI
+ LvglDisplayEngineUnload (
+   IN EFI_HANDLE  ImageHandle
+   )
+ {
+-  EFI_STATUS  Status;
+-
+-  Status = gBS->UninstallProtocolInterface (
+-                  mPrivateData.Handle,
+-                  &gEdkiiFormDisplayEngineProtocolGuid,
+-                  &mPrivateData.Protocol
+-                  );
+-
+-  DEBUG ((DEBUG_INFO, "LvglDisplayEngine: unloaded -- %r\n", Status));
+-
+-  return Status;
++  return gBS->UninstallProtocolInterface (
++                mPrivateData.Handle,
++                &gEdkiiFormDisplayEngineProtocolGuid,
++                &mPrivateData.Protocol
++                );
+ }
+diff --git a/LvglDisplayEngineDxe/LvglDisplayEngineDxe.inf b/LvglDisplayEngineDxe/LvglDisplayEngineDxe.inf
+index 76e075c..99c5f9e 100644
+--- a/LvglDisplayEngineDxe/LvglDisplayEngineDxe.inf
++++ b/LvglDisplayEngineDxe/LvglDisplayEngineDxe.inf
+@@ -29,12 +29,14 @@
+ [Packages]
+   MdePkg/MdePkg.dec
+   MdeModulePkg/MdeModulePkg.dec
++  UefiPayloadPkg/UefiPayloadPkg.dec
+   LvglPkg/LvglPkg.dec
+ 
+ [LibraryClasses]
+   UefiDriverEntryPoint
+   UefiBootServicesTableLib
+   UefiRuntimeServicesTableLib
++  DevicePathLib
+   DebugLib
+   PrintLib
+   BaseMemoryLib
+@@ -49,15 +51,17 @@
+ [Guids]
+   gEfiIfrTianoGuid                      ## CONSUMES ## GUID (Identify front-page banner opcodes)
+   gLvglUiConfigFormSetGuid              ## CONSUMES
++  gEficorebootNvDataGuid                ## SOMETIMES_CONSUMES
++  gEfiGlobalVariableGuid                ## SOMETIMES_CONSUMES
+ 
+ [Protocols]
+   gEdkiiFormDisplayEngineProtocolGuid   ## PRODUCES
+   gEfiHiiPopupProtocolGuid              ## PRODUCES
+-  gEfiGraphicsOutputProtocolGuid        ## CONSUMES
++  gEfiGraphicsOutputProtocolGuid        ## SOMETIMES_CONSUMES
+   gEdkiiFormBrowserExProtocolGuid       ## CONSUMES
+ 
+ [Depex]
+-  gEfiHiiDatabaseProtocolGuid AND gEfiHiiConfigRoutingProtocolGuid AND gEfiGraphicsOutputProtocolGuid
++  gEfiHiiDatabaseProtocolGuid AND gEfiHiiConfigRoutingProtocolGuid
+ 
+ [Pcd]
+   gLvglPkgTokenSpaceGuid.PcdLvglHelpPaneWidthPct
+diff --git a/LvglSetupDxe/LvglSetupDxe.c b/LvglSetupDxe/LvglSetupDxe.c
+index c1b90e9..223d24a 100644
+--- a/LvglSetupDxe/LvglSetupDxe.c
++++ b/LvglSetupDxe/LvglSetupDxe.c
+@@ -110,6 +110,7 @@ LvglSetupInitialize (
+   IN EFI_SYSTEM_TABLE  *SystemTable
+   )
+ {
++  (VOID)InstallHiiPages;
+   LvglUiConfigEnsureVariable ();
+-  return InstallHiiPages ();
++  return EFI_SUCCESS;
+ }

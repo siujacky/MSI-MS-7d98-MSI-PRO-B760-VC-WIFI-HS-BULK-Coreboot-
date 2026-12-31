@@ -1,0 +1,21 @@
+SPDX-License-Identifier: GPL-2.0-only AND BSD-2-Clause-Patent
+
+Licensing Summary
+=================
+
+1. Coreboot Mainboard Port, SoC/Driver Patches, Verification Suite, WebHID Tool, & Build Scripts
+   - Paths: `src/`, `patches/coreboot/`, `upstream-coreboot/`, `configs/`, `tests/`, `tools/`, `webhid/`, `docs/`
+   - License: GNU General Public License v2.0 only (`GPL-2.0-only`)
+   - All mainboard code was developed clean-room against Intel public Alder Lake / Raptor Lake
+     Processor & 700-Series PCH-S datasheets, Nuvoton NCT6687D Super I/O register layouts, and
+     live Linux hardware observations (`pinctrl`, `lspci`, `cbmem`, USB HID descriptor captures).
+
+2. EDK2 / UefiPayloadPkg & LvglPkg Patches
+   - Paths: `patches/edk2/`
+   - License: BSD 2-Clause Plus Patent License (`BSD-2-Clause-Patent`), matching upstream TianoCore EDK2.
+
+3. Vendor Binary Blobs (Not Distributed in This Repository)
+   - Proprietary vendor firmware binaries (`descriptor.bin`, `me.bin`, `hsphy_gen5.bin`, `vbt.bin`,
+     and `RtkUndiDxe.efi`) are NOT included in this repository. Use
+     `python3 tools/extract_blobs_from_msi_c70.py 7D98vC7.zip` to extract them locally from
+     MSI's official public `7D98vC7.zip` (`E7D98IMS.C70`) BIOS archive.

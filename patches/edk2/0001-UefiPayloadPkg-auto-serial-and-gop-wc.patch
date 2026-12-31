@@ -1,0 +1,3076 @@
+diff --git a/MdeModulePkg/Library/DeviceManagerUiLib/DeviceManager.c b/MdeModulePkg/Library/DeviceManagerUiLib/DeviceManager.c
+index 5d6164a114..2830f46469 100644
+--- a/MdeModulePkg/Library/DeviceManagerUiLib/DeviceManager.c
++++ b/MdeModulePkg/Library/DeviceManagerUiLib/DeviceManager.c
+@@ -23,6 +23,130 @@ DEVICE_MANAGER_CALLBACK_DATA  gDeviceManagerPrivate = {
+ 
+ EFI_GUID  mDeviceManagerGuid = DEVICE_MANAGER_FORMSET_GUID;
+ 
++STATIC EFI_GUID  mCfrSetupMenuFormSetGuid = {
++  0x93E6FCD9, 0x8E17, 0x43DF, { 0xB7, 0xF0, 0x91, 0x3E, 0x58, 0xB1, 0xA7, 0x89 }
++};
++
++/**
++  Promote populated top-level CFR sub-forms (FormId 0x0100..0x010F) directly
++  into System Configuration so users do not traverse an extra intermediate
++  "Platform Setup Menu" wrapper.
++
++  @return Number of sub-form GotoEx opcodes emitted.
++**/
++STATIC
++UINTN
++DmEmitFlattenedCfrSubForms (
++  IN VOID            *StartOpCodeHandle,
++  IN EFI_HII_HANDLE  DmHiiHandle,
++  IN EFI_HII_HANDLE  CfrHiiHandle,
++  IN EFI_GUID        *FormSetGuid,
++  IN EFI_STRING_ID   HelpToken,
++  IN EFI_STRING_ID   DevicePathId,
++  IN UINTN           HandleIndex
++  )
++{
++  EFI_STATUS                   Status;
++  UINTN                        PkgListSize;
++  EFI_HII_PACKAGE_LIST_HEADER  *PkgList;
++  EFI_HII_PACKAGE_HEADER       *PkgHdr;
++  UINT8                        *PkgEnd;
++  UINT8                        *IfrPtr;
++  UINT8                        *IfrEnd;
++  EFI_IFR_OP_HEADER            *OpHdr;
++  EFI_IFR_FORM                 *FormOp;
++  CHAR16                       *SubTitle;
++  EFI_STRING_ID                SubToken;
++  UINTN                        SubCount;
++
++  PkgListSize = 0;
++  PkgList     = NULL;
++  SubCount    = 0;
++
++  Status = gHiiDatabase->ExportPackageLists (
++                           gHiiDatabase,
++                           CfrHiiHandle,
++                           &PkgListSize,
++                           PkgList
++                           );
++  if (Status != EFI_BUFFER_TOO_SMALL) {
++    return 0;
++  }
++
++  PkgList = AllocatePool (PkgListSize);
++  if (PkgList == NULL) {
++    return 0;
++  }
++
++  Status = gHiiDatabase->ExportPackageLists (
++                           gHiiDatabase,
++                           CfrHiiHandle,
++                           &PkgListSize,
++                           PkgList
++                           );
++  if (EFI_ERROR (Status) || (PkgList->PackageLength <= sizeof (EFI_HII_PACKAGE_LIST_HEADER))) {
++    FreePool (PkgList);
++    return 0;
++  }
++
++  PkgHdr = (EFI_HII_PACKAGE_HEADER *)(PkgList + 1);
++  PkgEnd = (UINT8 *)PkgList + PkgList->PackageLength;
++
++  while (((UINT8 *)PkgHdr + sizeof (EFI_HII_PACKAGE_HEADER) <= PkgEnd) &&
++         (PkgHdr->Type != EFI_HII_PACKAGE_END) &&
++         (PkgHdr->Length >= sizeof (EFI_HII_PACKAGE_HEADER)))
++  {
++    if (PkgHdr->Type == EFI_HII_PACKAGE_FORMS) {
++      IfrPtr = (UINT8 *)(PkgHdr + 1);
++      IfrEnd = (UINT8 *)PkgHdr + PkgHdr->Length;
++      if (IfrEnd > PkgEnd) {
++        IfrEnd = PkgEnd;
++      }
++
++      while ((IfrPtr + sizeof (EFI_IFR_OP_HEADER) <= IfrEnd) &&
++             (((EFI_IFR_OP_HEADER *)IfrPtr)->Length >= sizeof (EFI_IFR_OP_HEADER)))
++      {
++        OpHdr = (EFI_IFR_OP_HEADER *)IfrPtr;
++        if ((OpHdr->OpCode == EFI_IFR_FORM_OP) &&
++            (OpHdr->Length >= sizeof (EFI_IFR_FORM)))
++        {
++          FormOp = (EFI_IFR_FORM *)IfrPtr;
++          if ((FormOp->FormId >= 0x0100) && (FormOp->FormId <= 0x010F)) {
++            SubTitle = HiiGetString (CfrHiiHandle, FormOp->FormTitle, NULL);
++            if ((SubTitle != NULL) && (SubTitle[0] != L'\0')) {
++              SubToken = HiiSetString (DmHiiHandle, 0, SubTitle, NULL);
++              HiiCreateSubTitleOpCode (StartOpCodeHandle, STRING_TOKEN (STR_EMPTY_STRING), 0, 0, 0);
++              HiiCreateGotoExOpCode (
++                StartOpCodeHandle,
++                FormOp->FormId,
++                SubToken,
++                HelpToken,
++                0,
++                (EFI_QUESTION_ID)(DEVICE_KEY_OFFSET + 0x0800 + (HandleIndex * 16) + SubCount),
++                0,
++                FormSetGuid,
++                DevicePathId
++                );
++              SubCount++;
++            }
++
++            if (SubTitle != NULL) {
++              FreePool (SubTitle);
++            }
++          }
++        }
++
++        IfrPtr += OpHdr->Length;
++      }
++    }
++
++    PkgHdr = (EFI_HII_PACKAGE_HEADER *)((UINT8 *)PkgHdr + PkgHdr->Length);
++  }
++
++  FreePool (PkgList);
++  return SubCount;
++}
++
+ //
+ // Which Mac Address string is select
+ // it will decide what menu need to show in the NETWORK_DEVICE_FORM_ID form.
+@@ -714,27 +838,44 @@ CreateDeviceManagerForm (
+           // Not network device process, only need to show at device manger form.
+           //
+           if (NextShowFormId == DEVICE_MANAGER_FORM_ID) {
+-            DevicePathStr = DmExtractDevicePathFromHiiHandle (HiiHandles[Index]);
+-            DevicePathId  = 0;
++            UINTN  FlattenedCount;
++
++            DevicePathStr  = DmExtractDevicePathFromHiiHandle (HiiHandles[Index]);
++            DevicePathId   = 0;
++            FlattenedCount = 0;
+             if (DevicePathStr != NULL) {
+               DevicePathId =  HiiSetString (HiiHandle, 0, DevicePathStr, NULL);
+               FreePool (DevicePathStr);
+             }
+ 
+-            // Add an empty line before each entry
+-            HiiCreateSubTitleOpCode (StartOpCodeHandle, STRING_TOKEN (STR_EMPTY_STRING), 0, 0, 0);
++            if (CompareGuid (&FormSetGuid, &mCfrSetupMenuFormSetGuid)) {
++              FlattenedCount = DmEmitFlattenedCfrSubForms (
++                                 StartOpCodeHandle,
++                                 HiiHandle,
++                                 HiiHandles[Index],
++                                 &FormSetGuid,
++                                 TokenHelp,
++                                 DevicePathId,
++                                 Index
++                                 );
++            }
+ 
+-            HiiCreateGotoExOpCode (
+-              StartOpCodeHandle,
+-              0,
+-              Token,
+-              TokenHelp,
+-              0,
+-              (EFI_QUESTION_ID)(Index + DEVICE_KEY_OFFSET),
+-              0,
+-              &FormSetGuid,
+-              DevicePathId
+-              );
++            if (FlattenedCount == 0) {
++              // Add an empty line before each entry
++              HiiCreateSubTitleOpCode (StartOpCodeHandle, STRING_TOKEN (STR_EMPTY_STRING), 0, 0, 0);
++
++              HiiCreateGotoExOpCode (
++                StartOpCodeHandle,
++                0,
++                Token,
++                TokenHelp,
++                0,
++                (EFI_QUESTION_ID)(Index + DEVICE_KEY_OFFSET),
++                0,
++                &FormSetGuid,
++                DevicePathId
++                );
++            }
+           }
+         }
+ 
+diff --git a/MdeModulePkg/Universal/DisplayEngineDxe/FormDisplay.c b/MdeModulePkg/Universal/DisplayEngineDxe/FormDisplay.c
+index 0d0774af6c..286884b333 100644
+--- a/MdeModulePkg/Universal/DisplayEngineDxe/FormDisplay.c
++++ b/MdeModulePkg/Universal/DisplayEngineDxe/FormDisplay.c
+@@ -4258,6 +4258,15 @@ SetUnicodeMem (
+   }
+ }
+ 
++#ifdef FALLBACK_DISPLAY_ENGINE_ONLY
++STATIC EFI_GUID  mFallbackFormDisplayEngineGuid = {
++  0x7d98f001, 0x1462, 0x4c70, { 0x9d, 0x98, 0x7d, 0x98, 0x00, 0x00, 0xf0, 0x01 }
++};
++STATIC EFI_GUID  mFallbackHiiPopupGuid = {
++  0x7d98f002, 0x1462, 0x4c70, { 0x9d, 0x98, 0x7d, 0x98, 0x00, 0x00, 0xf0, 0x02 }
++};
++#endif
++
+ /**
+   Initialize Setup Browser driver.
+ 
+@@ -4276,9 +4285,11 @@ InitializeDisplayEngine (
+   )
+ {
+   EFI_STATUS                              Status;
++#ifndef FALLBACK_DISPLAY_ENGINE_ONLY
+   EFI_INPUT_KEY                           HotKey;
+   EFI_STRING                              NewString;
+   EDKII_FORM_BROWSER_EXTENSION2_PROTOCOL  *FormBrowserEx2;
++#endif
+ 
+   //
+   // Publish our HII data
+@@ -4292,11 +4303,15 @@ InitializeDisplayEngine (
+   ASSERT (gHiiHandle != NULL);
+ 
+   //
+-  // Install Form Display protocol
++  // Install Form Display protocol (under fallback GUID when paired with LVGL)
+   //
+   Status = gBS->InstallProtocolInterface (
+                   &mPrivateData.Handle,
++#ifdef FALLBACK_DISPLAY_ENGINE_ONLY
++                  &mFallbackFormDisplayEngineGuid,
++#else
+                   &gEdkiiFormDisplayEngineProtocolGuid,
++#endif
+                   EFI_NATIVE_INTERFACE,
+                   &mPrivateData.FromDisplayProt
+                   );
+@@ -4307,7 +4322,11 @@ InitializeDisplayEngine (
+   //
+   Status = gBS->InstallProtocolInterface (
+                   &mPrivateData.Handle,
++#ifdef FALLBACK_DISPLAY_ENGINE_ONLY
++                  &mFallbackHiiPopupGuid,
++#else
+                   &gEfiHiiPopupProtocolGuid,
++#endif
+                   EFI_NATIVE_INTERFACE,
+                   &mPrivateData.HiiPopup
+                   );
+@@ -4318,6 +4337,7 @@ InitializeDisplayEngine (
+   ZeroMem (&gHighligthMenuInfo, sizeof (gHighligthMenuInfo));
+   ZeroMem (&gOldFormEntry, sizeof (gOldFormEntry));
+ 
++#ifndef FALLBACK_DISPLAY_ENGINE_ONLY
+   //
+   // Use BrowserEx2 protocol to register HotKey.
+   //
+@@ -4343,6 +4363,7 @@ InitializeDisplayEngine (
+       FreePool (NewString);
+     }
+   }
++#endif
+ 
+   return EFI_SUCCESS;
+ }
+diff --git a/UefiPayloadPkg/BootSplashConfigDxe/BootSplashConfig.uni b/UefiPayloadPkg/BootSplashConfigDxe/BootSplashConfig.uni
+index 48b7b1ef8e..efba9180cd 100644
+--- a/UefiPayloadPkg/BootSplashConfigDxe/BootSplashConfig.uni
++++ b/UefiPayloadPkg/BootSplashConfigDxe/BootSplashConfig.uni
+@@ -1,5 +1,5 @@
+ /** @file
+-  Boot Splash Config Unicode strings.
++  Graphical UI & Boot Splash Config Unicode strings.
+ 
+   Copyright (c) 2026
+   SPDX-License-Identifier: BSD-2-Clause-Patent
+@@ -7,11 +7,11 @@
+ 
+ #langdef en-US "English"
+ 
+-#string STR_BOOT_SPLASH_FORMSET_TITLE       #language en-US "Boot Splash Settings"
+-#string STR_BOOT_SPLASH_FORMSET_HELP        #language en-US "Configure the boot splash logo"
++#string STR_BOOT_SPLASH_FORMSET_TITLE       #language en-US "Graphical UI & Boot Splash"
++#string STR_BOOT_SPLASH_FORMSET_HELP        #language en-US "Configure graphical BIOS UI style, scale, layout, and boot splash logo"
+ 
+-#string STR_BOOT_SPLASH_FORM_TITLE          #language en-US "Boot Splash"
+-#string STR_BOOT_SPLASH_FORM_SUBTITLE       #language en-US "Boot splash logo options:"
++#string STR_BOOT_SPLASH_FORM_TITLE          #language en-US "Graphical UI & Boot Splash"
++#string STR_BOOT_SPLASH_FORM_SUBTITLE       #language en-US "Boot Splash Logo"
+ 
+ #string STR_BOOT_SPLASH_ENABLE_PROMPT       #language en-US "Show boot splash"
+ #string STR_BOOT_SPLASH_ENABLE_HELP         #language en-US "Enable or disable displaying a logo during boot"
+@@ -28,4 +28,29 @@
+ #string STR_BOOT_SPLASH_BROWSE_PROMPT       #language en-US "Browse for BMP..."
+ #string STR_BOOT_SPLASH_BROWSE_HELP         #language en-US "Select a Windows 24-bit BMP (uncompressed, max 4 MiB, must fit the display). It is copied to the EFI System Partition and used on every boot. Removable media can be removed afterward.\n\nTo convert an image with ImageMagick:\nconvert -background None input.ext BMP3:logo.bmp\n\nAdd -resize WxH before the output file to scale it."
+ 
++#string STR_UI_MODE_SECTION                 #language en-US "Graphical Setup Interface"
++#string STR_UI_MODE_PROMPT                  #language en-US "BIOS Setup Interface Style"
++#string STR_UI_MODE_HELP                    #language en-US "Selects the mouse-driven LVGL Graphical BIOS Setup UI (with automatic text fallback when a JCOM1 serial console is active) or the classic keyboard-driven UEFI text UI. Reboot required."
++#string STR_UI_MODE_AUTO                    #language en-US "Graphical Mouse UI (Auto Text on JCOM1 Serial)"
++#string STR_UI_MODE_LVGL                    #language en-US "Graphical Mouse UI (Always)"
++#string STR_UI_MODE_TEXT                    #language en-US "Classic Fast Text & Serial UI"
++
++#string STR_UI_SCALE_PROMPT                 #language en-US "UI Scale"
++#string STR_UI_SCALE_HELP                   #language en-US "Scale factor for the graphical setup UI. Larger values make text and controls bigger on high-resolution displays. A reboot is required for a change to take effect."
++#string STR_UI_SCALE_1X                     #language en-US "1x (native)"
++#string STR_UI_SCALE_1_5X                   #language en-US "1.5x"
++#string STR_UI_SCALE_2X                     #language en-US "2x"
++
++#string STR_CENTERED_FRAME_SECTION          #language en-US "Graphical Window Layout"
++#string STR_CENTERED_FRAME_PROMPT           #language en-US "Centered Aspect-Ratio Frame"
++#string STR_CENTERED_FRAME_HELP             #language en-US "When enabled, the graphical UI is shown in a centered window with a fixed aspect ratio instead of filling the display edge-to-edge. Useful on ultrawide panels. Reboot required."
++#string STR_CENTERED_FRAME_HEIGHT_PROMPT    #language en-US "Frame Height (%)"
++#string STR_CENTERED_FRAME_HEIGHT_HELP      #language en-US "Frame height as a percentage of the display height (1-100)."
++#string STR_CENTERED_FRAME_ASPECT_NUM_PROMPT #language en-US "Frame Aspect Width"
++#string STR_CENTERED_FRAME_ASPECT_NUM_HELP  #language en-US "Aspect-ratio numerator. Frame width = height * width / height divisor (for example 16:9)."
++#string STR_CENTERED_FRAME_ASPECT_DEN_PROMPT #language en-US "Frame Aspect Height"
++#string STR_CENTERED_FRAME_ASPECT_DEN_HELP  #language en-US "Aspect-ratio denominator. Frame width = height * width / height divisor (for example 16:9)."
++#string STR_SUBTITLE_DEVICE_MODEL_PROMPT    #language en-US "Device Model in Subtitle Bar"
++#string STR_SUBTITLE_DEVICE_MODEL_HELP      #language en-US "When enabled, the front-page device model is shown in the subtitle bar instead of the scrollable banner area. Reboot required."
++
+ #string STR_NULL_STRING                     #language en-US ""
+diff --git a/UefiPayloadPkg/BootSplashConfigDxe/BootSplashConfigVfr.vfr b/UefiPayloadPkg/BootSplashConfigDxe/BootSplashConfigVfr.vfr
+index 701bcecae6..68ca7b59ec 100644
+--- a/UefiPayloadPkg/BootSplashConfigDxe/BootSplashConfigVfr.vfr
++++ b/UefiPayloadPkg/BootSplashConfigDxe/BootSplashConfigVfr.vfr
+@@ -1,5 +1,5 @@
+ /** @file
+-  Boot Splash Config VFR formset.
++  Unified Graphical UI & Boot Splash Config VFR formset.
+ 
+   Copyright (c) 2026
+   SPDX-License-Identifier: BSD-2-Clause-Patent
+@@ -12,6 +12,29 @@
+ #define BOOT_SPLASH_FORM_ID             0x1000
+ #define BOOT_SPLASH_BROWSE_QUESTION_ID  0x1001
+ 
++#ifdef LVGL_ENABLE_UI_CONFIG
++#define LVGL_UI_CONFIG_FORMSET_GUID \
++  { 0xddb969f2, 0xe99b, 0x4dd5, { 0x8e, 0x36, 0xb8, 0x0b, 0x52, 0x6d, 0x3b, 0x73 } }
++
++#define COREBOOT_NV_DATA_GUID \
++  { 0xceae4c1d, 0x335b, 0x4685, { 0xa4, 0xa0, 0xfc, 0x4a, 0x94, 0xee, 0xa0, 0x85 } }
++
++#pragma pack(1)
++typedef struct {
++  UINT8    UiScale;
++  UINT8    CenteredFrameEnabled;
++  UINT8    CenteredFrameHeightPct;
++  UINT8    CenteredFrameAspectNum;
++  UINT8    CenteredFrameAspectDen;
++  UINT8    SubtitleShowsDeviceModel;
++} LVGL_UI_CONFIG_VARSTORE_DATA;
++
++typedef struct {
++  UINT32   Value;
++} COREBOOT_UINT32_VAR;
++#pragma pack()
++#endif
++
+ formset
+   guid      = BOOT_SPLASH_CONFIG_FORMSET_GUID,
+   title     = STRING_TOKEN(STR_BOOT_SPLASH_FORMSET_TITLE),
+@@ -28,11 +51,90 @@ formset
+     name      = BootSplashType,
+     guid      = UEFI_PAYLOAD_BOOT_SPLASH_GUID;
+ 
++#ifdef LVGL_ENABLE_UI_CONFIG
++  efivarstore LVGL_UI_CONFIG_VARSTORE_DATA,
++    attribute = EFI_VARIABLE_NON_VOLATILE | EFI_VARIABLE_BOOTSERVICE_ACCESS,
++    name      = LvglUiScale,
++    guid      = LVGL_UI_CONFIG_FORMSET_GUID;
++
++  efivarstore COREBOOT_UINT32_VAR,
++    attribute = EFI_VARIABLE_NON_VOLATILE | EFI_VARIABLE_BOOTSERVICE_ACCESS,
++    name      = bios_ui_mode,
++    guid      = COREBOOT_NV_DATA_GUID;
++#endif
++
+   form formid = BOOT_SPLASH_FORM_ID,
+     title = STRING_TOKEN(STR_BOOT_SPLASH_FORM_TITLE);
+ 
+-    subtitle text = STRING_TOKEN(STR_BOOT_SPLASH_FORM_SUBTITLE);
++#ifdef LVGL_ENABLE_UI_CONFIG
++    subtitle text = STRING_TOKEN(STR_UI_MODE_SECTION);
++
++    oneof varid = bios_ui_mode.Value,
++      prompt = STRING_TOKEN(STR_UI_MODE_PROMPT),
++      help   = STRING_TOKEN(STR_UI_MODE_HELP),
++      flags  = NUMERIC_SIZE_4 | RESET_REQUIRED,
++      option text = STRING_TOKEN(STR_UI_MODE_AUTO), value = 0, flags = DEFAULT | MANUFACTURING;
++      option text = STRING_TOKEN(STR_UI_MODE_LVGL), value = 1, flags = 0;
++      option text = STRING_TOKEN(STR_UI_MODE_TEXT), value = 2, flags = 0;
++    endoneof;
++
++    oneof varid = LvglUiScale.UiScale,
++      prompt = STRING_TOKEN(STR_UI_SCALE_PROMPT),
++      help   = STRING_TOKEN(STR_UI_SCALE_HELP),
++      flags  = NUMERIC_SIZE_1 | RESET_REQUIRED,
++      option text = STRING_TOKEN(STR_UI_SCALE_1X),   value = 0, flags = DEFAULT | MANUFACTURING;
++      option text = STRING_TOKEN(STR_UI_SCALE_1_5X), value = 1, flags = 0;
++      option text = STRING_TOKEN(STR_UI_SCALE_2X),   value = 2, flags = 0;
++    endoneof;
++
++    checkbox varid = LvglUiScale.SubtitleShowsDeviceModel,
++      prompt = STRING_TOKEN(STR_SUBTITLE_DEVICE_MODEL_PROMPT),
++      help   = STRING_TOKEN(STR_SUBTITLE_DEVICE_MODEL_HELP),
++      flags  = RESET_REQUIRED,
++    endcheckbox;
++
+     subtitle text = STRING_TOKEN(STR_NULL_STRING);
++    subtitle text = STRING_TOKEN(STR_CENTERED_FRAME_SECTION);
++
++    checkbox varid = LvglUiScale.CenteredFrameEnabled,
++      prompt = STRING_TOKEN(STR_CENTERED_FRAME_PROMPT),
++      help   = STRING_TOKEN(STR_CENTERED_FRAME_HELP),
++      flags  = RESET_REQUIRED,
++    endcheckbox;
++
++    grayoutif ideqval LvglUiScale.CenteredFrameEnabled == 0;
++      numeric varid = LvglUiScale.CenteredFrameHeightPct,
++        prompt  = STRING_TOKEN(STR_CENTERED_FRAME_HEIGHT_PROMPT),
++        help    = STRING_TOKEN(STR_CENTERED_FRAME_HEIGHT_HELP),
++        flags   = NUMERIC_SIZE_1 | RESET_REQUIRED,
++        minimum = 1,
++        maximum = 100,
++        step    = 0,
++      endnumeric;
++
++      numeric varid = LvglUiScale.CenteredFrameAspectNum,
++        prompt  = STRING_TOKEN(STR_CENTERED_FRAME_ASPECT_NUM_PROMPT),
++        help    = STRING_TOKEN(STR_CENTERED_FRAME_ASPECT_NUM_HELP),
++        flags   = NUMERIC_SIZE_1 | RESET_REQUIRED,
++        minimum = 1,
++        maximum = 255,
++        step    = 0,
++      endnumeric;
++
++      numeric varid = LvglUiScale.CenteredFrameAspectDen,
++        prompt  = STRING_TOKEN(STR_CENTERED_FRAME_ASPECT_DEN_PROMPT),
++        help    = STRING_TOKEN(STR_CENTERED_FRAME_ASPECT_DEN_HELP),
++        flags   = NUMERIC_SIZE_1 | RESET_REQUIRED,
++        minimum = 1,
++        maximum = 255,
++        step    = 0,
++      endnumeric;
++    endif;
++
++    subtitle text = STRING_TOKEN(STR_NULL_STRING);
++#endif
++
++    subtitle text = STRING_TOKEN(STR_BOOT_SPLASH_FORM_SUBTITLE);
+ 
+     checkbox varid = BootSplashEnable.Value,
+       prompt = STRING_TOKEN(STR_BOOT_SPLASH_ENABLE_PROMPT),
+@@ -40,8 +142,6 @@ formset
+       flags  = CHECKBOX_DEFAULT,
+     endcheckbox;
+ 
+-    subtitle text = STRING_TOKEN(STR_NULL_STRING);
+-
+     suppressif ideqval BootSplashEnable.Value == 0;
+       oneof varid = BootSplashType.Value,
+         prompt = STRING_TOKEN(STR_BOOT_SPLASH_TYPE_PROMPT),
+@@ -50,8 +150,6 @@ formset
+         option text = STRING_TOKEN(STR_BOOT_SPLASH_TYPE_CUSTOM), value = 1, flags = 0;
+       endoneof;
+ 
+-      subtitle text = STRING_TOKEN(STR_NULL_STRING);
+-
+       suppressif ideqval BootSplashType.Value == 0;
+         text
+           help = STRING_TOKEN(STR_BOOT_SPLASH_PATH_HELP),
+diff --git a/UefiPayloadPkg/CbfsPayloadAssetsDxe/CbfsPayloadAssetsDxe.c b/UefiPayloadPkg/CbfsPayloadAssetsDxe/CbfsPayloadAssetsDxe.c
+index 1757cf73d3..af720011f0 100644
+--- a/UefiPayloadPkg/CbfsPayloadAssetsDxe/CbfsPayloadAssetsDxe.c
++++ b/UefiPayloadPkg/CbfsPayloadAssetsDxe/CbfsPayloadAssetsDxe.c
+@@ -16,7 +16,12 @@
+ #include <Library/DebugLib.h>
+ #include <Library/MemoryAllocationLib.h>
+ #include <Library/UefiBootServicesTableLib.h>
++#include <Library/UefiRuntimeServicesTableLib.h>
++#include <Library/UefiLib.h>
+ #include <Library/UefiDriverEntryPoint.h>
++#include <Protocol/Variable.h>
++
++extern EFI_GUID  gEficorebootNvDataGuid;
+ 
+ STATIC CONST CHAR8  *mLogoCbfsNames[] = {
+   "logo.bmp",
+@@ -161,10 +166,36 @@ LoadIpxeAsset (
+   FreePool (Buffer);
+ }
+ 
+-/**
+-  Load each UNDI blob from CBFS only and install as a DRIVER FV.
++STATIC BOOLEAN  mUndiLoaded = FALSE;
+ 
+-  Presence in CBFS (efi/<name> or root) is the enable; there is no FV embed.
++STATIC
++BOOLEAN
++IsUefiPxeBootEnabled (
++  VOID
++  )
++{
++  EFI_STATUS  Status;
++  UINT64      PxeEn;
++  UINTN       DataSize;
++
++  PxeEn    = 0;
++  DataSize = sizeof (PxeEn);
++  Status   = gRT->GetVariable (
++                    L"uefi_pxe_boot",
++                    &gEficorebootNvDataGuid,
++                    NULL,
++                    &DataSize,
++                    &PxeEn
++                    );
++  if (EFI_ERROR (Status) || (DataSize == 0)) {
++    return FALSE;
++  }
++
++  return (PxeEn != 0);
++}
++
++/**
++  Load each UNDI blob from CBFS only and install as a DRIVER FV when enabled.
+ **/
+ STATIC
+ VOID
+@@ -178,6 +209,16 @@ LoadUndiAssets (
+   UINTN            BufferSize;
+   CONST CHAR8      *Names[1];
+ 
++  if (mUndiLoaded) {
++    return;
++  }
++
++  mUndiLoaded = TRUE;
++  if (!IsUefiPxeBootEnabled ()) {
++    DEBUG ((DEBUG_INFO, "CbfsPayloadAssets: uefi_pxe_boot=0, skipping UNDI load (iPXE still active)\n"));
++    return;
++  }
++
+   for (Index = 0; Index < ARRAY_SIZE (mUndiAssets); Index++) {
+     Names[0] = mUndiAssets[Index].CbfsName;
+     Buffer   = NULL;
+@@ -224,6 +265,24 @@ LoadUndiAssets (
+   }
+ }
+ 
++STATIC
++VOID
++EFIAPI
++OnVariableArchReady (
++  IN EFI_EVENT  Event,
++  IN VOID       *Context
++  )
++{
++  VOID        *Interface;
++  EFI_STATUS  Status;
++
++  Status = gBS->LocateProtocol (&gEfiVariableArchProtocolGuid, NULL, &Interface);
++  if (!EFI_ERROR (Status)) {
++    gBS->CloseEvent (Event);
++    LoadUndiAssets ();
++  }
++}
++
+ /**
+   Entry point: publish optional CBFS/FV assets for later consumers.
+ **/
+@@ -234,8 +293,23 @@ CbfsPayloadAssetsDxeEntryPoint (
+   IN EFI_SYSTEM_TABLE  *SystemTable
+   )
+ {
++  VOID  *VarArch;
++  VOID  *Registration;
++
+   LoadLogoAsset ();
+   LoadIpxeAsset ();
+-  LoadUndiAssets ();
++
++  if (!EFI_ERROR (gBS->LocateProtocol (&gEfiVariableArchProtocolGuid, NULL, &VarArch))) {
++    LoadUndiAssets ();
++  } else {
++    EfiCreateProtocolNotifyEvent (
++      &gEfiVariableArchProtocolGuid,
++      TPL_CALLBACK,
++      OnVariableArchReady,
++      NULL,
++      &Registration
++      );
++  }
++
+   return EFI_SUCCESS;
+ }
+diff --git a/UefiPayloadPkg/CbfsPayloadAssetsDxe/CbfsPayloadAssetsDxe.inf b/UefiPayloadPkg/CbfsPayloadAssetsDxe/CbfsPayloadAssetsDxe.inf
+index 41c40a61c3..2c706e405c 100644
+--- a/UefiPayloadPkg/CbfsPayloadAssetsDxe/CbfsPayloadAssetsDxe.inf
++++ b/UefiPayloadPkg/CbfsPayloadAssetsDxe/CbfsPayloadAssetsDxe.inf
+@@ -35,10 +35,16 @@
+   MemoryAllocationLib
+   PcdLib
+   UefiBootServicesTableLib
++  UefiRuntimeServicesTableLib
++  UefiLib
+   UefiDriverEntryPoint
+ 
+ [Guids]
+   gUefiPayloadCbfsLogoGuid
++  gEficorebootNvDataGuid
++
++[Protocols]
++  gEfiVariableArchProtocolGuid            ## SOMETIMES_CONSUMES
+ 
+ [Pcd]
+   gEfiMdeModulePkgTokenSpaceGuid.PcdLogoFileGuid          ## SOMETIMES_CONSUMES
+diff --git a/UefiPayloadPkg/CfrSetupMenuDxe/CfrSetupMenuDxe.inf b/UefiPayloadPkg/CfrSetupMenuDxe/CfrSetupMenuDxe.inf
+index ceaa96bee3..d82c98ac99 100644
+--- a/UefiPayloadPkg/CfrSetupMenuDxe/CfrSetupMenuDxe.inf
++++ b/UefiPayloadPkg/CfrSetupMenuDxe/CfrSetupMenuDxe.inf
+@@ -36,6 +36,7 @@
+   HiiLib
+   HobLib
+   MemoryAllocationLib
++  MysticLightLib
+   VariablePolicyHelperLib
+   UefiHiiServicesLib
+   UefiLib
+diff --git a/UefiPayloadPkg/CfrSetupMenuDxe/SetupMenuCfr.c b/UefiPayloadPkg/CfrSetupMenuDxe/SetupMenuCfr.c
+index 6dc441f5c8..4472186eca 100644
+--- a/UefiPayloadPkg/CfrSetupMenuDxe/SetupMenuCfr.c
++++ b/UefiPayloadPkg/CfrSetupMenuDxe/SetupMenuCfr.c
+@@ -15,6 +15,7 @@
+ #include <Library/HiiLib.h>
+ #include <Library/HobLib.h>
+ #include <Library/MemoryAllocationLib.h>
++#include <Library/MysticLightLib.h>
+ #include <Library/UefiBootServicesTableLib.h>
+ #include <Library/UefiLib.h>
+ #include <Library/VariablePolicyHelperLib.h>
+@@ -372,6 +373,112 @@ CfrProduceHiiForDependency (
+   ASSERT (TempHiiBuffer != NULL);
+ }
+ 
++#define CFR_MAX_DEP_NODES  256
++#define CFR_MAX_DEP_VALS   8
++
++typedef struct {
++  UINT64  ObjectId;
++  UINT64  ParentId;
++  UINT32  NumValues;
++  UINT32  Values[CFR_MAX_DEP_VALS];
++} CFR_DEP_TRACK_NODE;
++
++STATIC CFR_DEP_TRACK_NODE  mCfrDepNodes[CFR_MAX_DEP_NODES];
++STATIC UINTN               mCfrDepNodeCount = 0;
++
++STATIC
++VOID
++CfrRecordDepNode (
++  IN UINT64  ObjectId,
++  IN UINT64  ParentId,
++  IN UINT32  *DepValues OPTIONAL,
++  IN UINT32  NumDepValues
++  )
++{
++  UINT32  Idx;
++  UINT32  Count;
++
++  if ((ObjectId == 0) || (mCfrDepNodeCount >= CFR_MAX_DEP_NODES)) {
++    return;
++  }
++
++  Count = (NumDepValues > CFR_MAX_DEP_VALS) ? CFR_MAX_DEP_VALS : NumDepValues;
++  mCfrDepNodes[mCfrDepNodeCount].ObjectId  = ObjectId;
++  mCfrDepNodes[mCfrDepNodeCount].ParentId  = ParentId;
++  mCfrDepNodes[mCfrDepNodeCount].NumValues = (DepValues != NULL) ? Count : 0;
++  for (Idx = 0; Idx < mCfrDepNodes[mCfrDepNodeCount].NumValues; Idx++) {
++    mCfrDepNodes[mCfrDepNodeCount].Values[Idx] = DepValues[Idx];
++  }
++
++  mCfrDepNodeCount++;
++}
++
++STATIC
++CFR_DEP_TRACK_NODE *
++CfrFindDepNode (
++  IN UINT64  ObjectId
++  )
++{
++  UINTN  Idx;
++
++  for (Idx = 0; Idx < mCfrDepNodeCount; Idx++) {
++    if (mCfrDepNodes[Idx].ObjectId == ObjectId) {
++      return &mCfrDepNodes[Idx];
++    }
++  }
++
++  return NULL;
++}
++
++/**
++  Emit nested SUPPRESS_IF scopes walking ancestor CFR dependencies (up to 4 hops)
++  and return the exact number of opened scopes to close with HiiCreateEndOpCode().
++**/
++STATIC
++UINTN
++CfrOpenDependencyChain (
++  IN VOID    *StartOpCodeHandle,
++  IN UINT64  DependencyId,
++  IN UINT32  *DepValues,
++  IN UINT32  NumDepValues
++  )
++{
++  UINTN               Depth;
++  UINT64              CurId;
++  CFR_DEP_TRACK_NODE  *ParentNode;
++
++  if (DependencyId == 0) {
++    return 0;
++  }
++
++  CfrProduceHiiForDependency (
++    StartOpCodeHandle,
++    (UINTN)(CFR_COMPONENT_START + DependencyId),
++    DepValues,
++    NumDepValues
++    );
++  Depth = 1;
++  CurId = DependencyId;
++
++  while (Depth < 4) {
++    ParentNode = CfrFindDepNode (CurId);
++    if ((ParentNode == NULL) || (ParentNode->ParentId == 0)) {
++      break;
++    }
++
++    CfrProduceHiiForDependency (
++      StartOpCodeHandle,
++      (UINTN)(CFR_COMPONENT_START + ParentNode->ParentId),
++      ParentNode->Values,
++      ParentNode->NumValues
++      );
++    Depth++;
++    CurId = ParentNode->ParentId;
++  }
++
++  return Depth;
++}
++
+ /**
+   Produce variable and VARSTORE for CFR option name.
+ 
+@@ -624,6 +731,7 @@ CfrProcessNumericOption (
+   CFR_VARBINARY   *CfrEnumUiString;
+   CHAR16          *HiiEnumStrings;
+   EFI_STRING_ID   HiiEnumStringsId;
++  UINTN           DepScopeCount;
+ 
+   //
+   // Extract variable-length fields that follow the header
+@@ -671,18 +779,26 @@ CfrProcessNumericOption (
+     );
+ 
+   QuestionFlags = EFI_IFR_FLAG_RESET_REQUIRED;
++  if (MysticLightIsLiveCfrOption ((CONST CHAR8 *)CfrOptionName->data)) {
++    QuestionFlags = EFI_IFR_FLAG_CALLBACK;
++    MysticLightRegisterQuestion (
++      (EFI_QUESTION_ID)QuestionIdVarStoreId,
++      (CONST CHAR8 *)CfrOptionName->data,
++      Option->default_value
++      );
++  }
++
+   if (Option->flags & CFR_OPTFLAG_READONLY) {
+     QuestionFlags |= EFI_IFR_FLAG_READ_ONLY;
+   }
+ 
+-  if (Option->dependency_id) {
+-    CfrProduceHiiForDependency (
+-      StartOpCodeHandle,
+-      CFR_COMPONENT_START + Option->dependency_id,
+-      DepValues,
+-      NumDepValues
+-      );
+-  }
++  CfrRecordDepNode (Option->object_id, Option->dependency_id, DepValues, NumDepValues);
++  DepScopeCount = CfrOpenDependencyChain (
++                    StartOpCodeHandle,
++                    Option->dependency_id,
++                    DepValues,
++                    NumDepValues
++                    );
+ 
+   if (Option->flags & CFR_OPTFLAG_SUPPRESS) {
+     CfrProduceHiiForFlags (StartOpCodeHandle, EFI_IFR_SUPPRESS_IF_OP);
+@@ -819,9 +935,10 @@ CfrProcessNumericOption (
+     ASSERT (TempHiiBuffer != NULL);
+   }
+ 
+-  if (Option->dependency_id) {
++  while (DepScopeCount > 0) {
+     TempHiiBuffer = HiiCreateEndOpCode (StartOpCodeHandle);
+     ASSERT (TempHiiBuffer != NULL);
++    DepScopeCount--;
+   }
+ 
+   if (OptionOpCodeHandle != NULL) {
+@@ -1033,8 +1150,86 @@ CfrProcessCharacterOption (
+   *ProcessedLength += Option->size;
+ }
+ 
++STATIC CONST EFI_STRING_ID  mSubFormTitleTokens[CFR_MAX_SUBFORMS] = {
++  STRING_TOKEN (STR_CFR_SUBFORM_0_TITLE),
++  STRING_TOKEN (STR_CFR_SUBFORM_1_TITLE),
++  STRING_TOKEN (STR_CFR_SUBFORM_2_TITLE),
++  STRING_TOKEN (STR_CFR_SUBFORM_3_TITLE),
++  STRING_TOKEN (STR_CFR_SUBFORM_4_TITLE),
++  STRING_TOKEN (STR_CFR_SUBFORM_5_TITLE),
++  STRING_TOKEN (STR_CFR_SUBFORM_6_TITLE),
++  STRING_TOKEN (STR_CFR_SUBFORM_7_TITLE),
++  STRING_TOKEN (STR_CFR_SUBFORM_8_TITLE),
++  STRING_TOKEN (STR_CFR_SUBFORM_9_TITLE),
++  STRING_TOKEN (STR_CFR_SUBFORM_10_TITLE),
++  STRING_TOKEN (STR_CFR_SUBFORM_11_TITLE),
++  STRING_TOKEN (STR_CFR_SUBFORM_12_TITLE),
++  STRING_TOKEN (STR_CFR_SUBFORM_13_TITLE),
++  STRING_TOKEN (STR_CFR_SUBFORM_14_TITLE),
++  STRING_TOKEN (STR_CFR_SUBFORM_15_TITLE),
++};
++
+ /**
+-  Create runtime components by iterating CFR forms.
++  Populate the body of a CFR form tree into TargetOpCodeHandle.
++**/
++STATIC
++VOID
++CfrPopulateFormBody (
++  IN CFR_OPTION_FORM  *CfrFormHob,
++  IN UINTN            InitialProcessedLength,
++  IN VOID             *TargetOpCodeHandle
++  )
++{
++  UINTN            ProcessedLength;
++  CFR_OPTION_FORM  *CfrFormData;
++
++  ProcessedLength = InitialProcessedLength;
++  while (ProcessedLength < CfrFormHob->size) {
++    CfrFormData = (CFR_OPTION_FORM *)((UINT8 *)CfrFormHob + ProcessedLength);
++
++    switch (CfrFormData->tag) {
++      case CB_TAG_CFR_OPTION_FORM:
++        DEBUG ((DEBUG_INFO, "CFR: Nested form, will produce subtitle\n"));
++        CfrProcessFormOption (
++          (CFR_OPTION_FORM *)CfrFormData,
++          TargetOpCodeHandle,
++          &ProcessedLength
++          );
++        break;
++      case CB_TAG_CFR_OPTION_ENUM:
++      case CB_TAG_CFR_OPTION_NUMBER:
++      case CB_TAG_CFR_OPTION_BOOL:
++        CfrProcessNumericOption (
++          (CFR_OPTION_NUMERIC *)CfrFormData,
++          TargetOpCodeHandle,
++          &ProcessedLength
++          );
++        break;
++      case CB_TAG_CFR_OPTION_VARCHAR:
++      case CB_TAG_CFR_OPTION_COMMENT:
++        CfrProcessCharacterOption (
++          (CFR_OPTION_VARCHAR *)CfrFormData,
++          TargetOpCodeHandle,
++          &ProcessedLength
++          );
++        break;
++      default:
++        DEBUG ((
++          DEBUG_ERROR,
++          "CFR: Offset 0x%x - Unexpected entry 0x%x (size 0x%x)!\n",
++          ProcessedLength,
++          CfrFormData->tag,
++          CfrFormData->size
++          ));
++        ProcessedLength += CfrFormData->size;
++        break;
++    }
++  }
++}
++
++/**
++  Create runtime components by splitting each top-level CFR form into its own
++  dedicated sub-menu page under Platform Setup Menu.
+ 
+ **/
+ VOID
+@@ -1043,131 +1238,176 @@ CfrCreateRuntimeComponents (
+   VOID
+   )
+ {
+-  VOID                *StartOpCodeHandle;
+-  VOID                *EndOpCodeHandle;
+-  EFI_IFR_GUID_LABEL  *StartLabel;
+-  EFI_IFR_GUID_LABEL  *EndLabel;
++  VOID                *RootStartHandle;
++  VOID                *RootEndHandle;
++  EFI_IFR_GUID_LABEL  *RootStartLabel;
++  EFI_IFR_GUID_LABEL  *RootEndLabel;
+   EFI_HOB_GUID_TYPE   *GuidHob;
+   CFR_OPTION_FORM     *CfrFormHob;
+-  UINTN               ProcessedLength;
+-  CFR_OPTION_FORM     *CfrFormData;
++  UINTN               SubFormIndex;
+   EFI_STATUS          Status;
+   UINT8               *TempHiiBuffer;
+ 
+-  //
+-  // Allocate GUIDed markers at runtime component offset in IFR
+-  //
+-  StartOpCodeHandle = HiiAllocateOpCodeHandle ();
+-  ASSERT (StartOpCodeHandle != NULL);
++  mCfrDepNodeCount = 0;
++  MysticLightResetQuestions ();
+ 
+-  EndOpCodeHandle = HiiAllocateOpCodeHandle ();
+-  ASSERT (EndOpCodeHandle != NULL);
++  RootStartHandle = HiiAllocateOpCodeHandle ();
++  ASSERT (RootStartHandle != NULL);
+ 
+-  StartLabel = (EFI_IFR_GUID_LABEL *)HiiCreateGuidOpCode (
+-                                       StartOpCodeHandle,
+-                                       &gEfiIfrTianoGuid,
+-                                       NULL,
+-                                       sizeof (EFI_IFR_GUID_LABEL)
+-                                       );
+-  ASSERT (StartLabel != NULL);
++  RootEndHandle = HiiAllocateOpCodeHandle ();
++  ASSERT (RootEndHandle != NULL);
+ 
+-  StartLabel->ExtendOpCode = EFI_IFR_EXTEND_OP_LABEL;
+-  StartLabel->Number       = LABEL_RT_COMP_START;
++  RootStartLabel = (EFI_IFR_GUID_LABEL *)HiiCreateGuidOpCode (
++                                           RootStartHandle,
++                                           &gEfiIfrTianoGuid,
++                                           NULL,
++                                           sizeof (EFI_IFR_GUID_LABEL)
++                                           );
++  ASSERT (RootStartLabel != NULL);
++  RootStartLabel->ExtendOpCode = EFI_IFR_EXTEND_OP_LABEL;
++  RootStartLabel->Number       = LABEL_RT_COMP_START;
+ 
+-  EndLabel = (EFI_IFR_GUID_LABEL *)HiiCreateGuidOpCode (
+-                                       EndOpCodeHandle,
+-                                       &gEfiIfrTianoGuid,
+-                                       NULL,
+-                                       sizeof (EFI_IFR_GUID_LABEL)
+-                                       );
+-  ASSERT (EndLabel != NULL);
++  RootEndLabel = (EFI_IFR_GUID_LABEL *)HiiCreateGuidOpCode (
++                                         RootEndHandle,
++                                         &gEfiIfrTianoGuid,
++                                         NULL,
++                                         sizeof (EFI_IFR_GUID_LABEL)
++                                         );
++  ASSERT (RootEndLabel != NULL);
++  RootEndLabel->ExtendOpCode = EFI_IFR_EXTEND_OP_LABEL;
++  RootEndLabel->Number       = LABEL_RT_COMP_END;
+ 
+-  EndLabel->ExtendOpCode = EFI_IFR_EXTEND_OP_LABEL;
+-  EndLabel->Number       = LABEL_RT_COMP_END;
+-
+-  //
+-  // For each HOB, create forms
+-  //
+-  GuidHob = GetFirstGuidHob (&gEfiCfrSetupMenuFormGuid);
++  SubFormIndex = 0;
++  GuidHob      = GetFirstGuidHob (&gEfiCfrSetupMenuFormGuid);
+   while (GuidHob != NULL) {
+     CfrFormHob = GET_GUID_HOB_DATA (GuidHob);
+ 
+-    ProcessedLength = 0;
+-    CfrProcessFormOption (
+-      CfrFormHob,
+-      StartOpCodeHandle,
+-      &ProcessedLength
+-      );
++    if (SubFormIndex < CFR_MAX_SUBFORMS) {
++      UINTN          FormHeaderLength;
++      CFR_VARBINARY  *CfrFormName;
++      CFR_VARBINARY  *CfrDepValues;
++      UINT32         *DepValues;
++      UINT32         NumDepValues;
++      CHAR16         *HiiFormNameString;
++      EFI_STRING_ID  TitleToken;
++      EFI_FORM_ID    SubFormId;
++      VOID           *SubStartHandle;
++      VOID           *SubEndHandle;
++      EFI_IFR_GUID_LABEL  *SubStartLabel;
++      EFI_IFR_GUID_LABEL  *SubEndLabel;
+ 
+-    //
+-    // Process form tree
+-    //
+-    while (ProcessedLength < CfrFormHob->size) {
+-      CfrFormData = (CFR_OPTION_FORM *)((UINT8 *)CfrFormHob + ProcessedLength);
++      FormHeaderLength = sizeof (CFR_OPTION_FORM);
++      CfrFormName      = CfrExtractVarBinary ((UINT8 *)CfrFormHob, &FormHeaderLength, CB_TAG_CFR_VARCHAR_UI_NAME);
++      ASSERT (CfrFormName != NULL);
+ 
+-      switch (CfrFormData->tag) {
+-        case CB_TAG_CFR_OPTION_FORM:
+-          DEBUG ((DEBUG_INFO, "CFR: Nested form, will produce subtitle\n"));
+-          CfrProcessFormOption (
+-            (CFR_OPTION_FORM *)CfrFormData,
+-            StartOpCodeHandle,
+-            &ProcessedLength
+-            );
+-          break;
+-        case CB_TAG_CFR_OPTION_ENUM:
+-        case CB_TAG_CFR_OPTION_NUMBER:
+-        case CB_TAG_CFR_OPTION_BOOL:
+-          CfrProcessNumericOption (
+-            (CFR_OPTION_NUMERIC *)CfrFormData,
+-            StartOpCodeHandle,
+-            &ProcessedLength
+-            );
+-          break;
+-        case CB_TAG_CFR_OPTION_VARCHAR:
+-        case CB_TAG_CFR_OPTION_COMMENT:
+-          CfrProcessCharacterOption (
+-            (CFR_OPTION_VARCHAR *)CfrFormData,
+-            StartOpCodeHandle,
+-            &ProcessedLength
+-            );
+-          break;
+-        default:
+-          DEBUG ((
+-            DEBUG_ERROR,
+-            "CFR: Offset 0x%x - Unexpected entry 0x%x (size 0x%x)!\n",
+-            ProcessedLength,
+-            CfrFormData->tag,
+-            CfrFormData->size
+-            ));
+-          ProcessedLength += CfrFormData->size;
+-          break;
++      DepValues    = NULL;
++      NumDepValues = 0;
++      CfrDepValues = CfrExtractVarBinary ((UINT8 *)CfrFormHob, &FormHeaderLength, CB_TAG_CFR_DEP_VALUES);
++      if (CfrDepValues != NULL) {
++        CfrConvertVarBinaryToUint32Array (CfrDepValues, &DepValues, &NumDepValues);
+       }
+-    }
+ 
+-    TempHiiBuffer = HiiCreateSubTitleOpCode (
+-                      StartOpCodeHandle,
+-                      STRING_TOKEN (STR_EMPTY_STRING),
+-                      0,
+-                      0,
+-                      0
+-                  );
+-    ASSERT (TempHiiBuffer != NULL);
++      HiiFormNameString = NULL;
++      CfrConvertVarBinaryToStrings (CfrFormName, &HiiFormNameString, NULL);
++      TitleToken = mSubFormTitleTokens[SubFormIndex];
++      HiiSetString (mSetupMenuPrivate.HiiHandle, TitleToken, HiiFormNameString, NULL);
++      FreePool (HiiFormNameString);
++
++      SubFormId = (EFI_FORM_ID)(CFR_SUBFORM_ID_BASE + SubFormIndex);
++
++      if (CfrFormHob->dependency_id) {
++        CfrProduceHiiForDependency (
++          RootStartHandle,
++          CFR_COMPONENT_START + CfrFormHob->dependency_id,
++          DepValues,
++          NumDepValues
++          );
++      }
++
++      if (CfrFormHob->flags & CFR_OPTFLAG_SUPPRESS) {
++        CfrProduceHiiForFlags (RootStartHandle, EFI_IFR_SUPPRESS_IF_OP);
++      }
++
++      if (CfrFormHob->flags & CFR_OPTFLAG_INACTIVE) {
++        CfrProduceHiiForFlags (RootStartHandle, EFI_IFR_GRAY_OUT_IF_OP);
++      }
++
++      TempHiiBuffer = HiiCreateGotoOpCode (
++                        RootStartHandle,
++                        SubFormId,
++                        TitleToken,
++                        STRING_TOKEN (STR_CFR_SUBFORM_HELP),
++                        0,
++                        (EFI_QUESTION_ID)(CFR_GOTO_QUESTION_BASE + SubFormIndex)
++                        );
++      ASSERT (TempHiiBuffer != NULL);
++
++      if (CfrFormHob->flags & CFR_OPTFLAG_INACTIVE) {
++        HiiCreateEndOpCode (RootStartHandle);
++      }
++
++      if (CfrFormHob->flags & CFR_OPTFLAG_SUPPRESS) {
++        HiiCreateEndOpCode (RootStartHandle);
++      }
++
++      if (CfrFormHob->dependency_id) {
++        HiiCreateEndOpCode (RootStartHandle);
++      }
++
++      SubStartHandle = HiiAllocateOpCodeHandle ();
++      SubEndHandle   = HiiAllocateOpCodeHandle ();
++      ASSERT ((SubStartHandle != NULL) && (SubEndHandle != NULL));
++
++      SubStartLabel = (EFI_IFR_GUID_LABEL *)HiiCreateGuidOpCode (
++                                              SubStartHandle,
++                                              &gEfiIfrTianoGuid,
++                                              NULL,
++                                              sizeof (EFI_IFR_GUID_LABEL)
++                                              );
++      SubEndLabel = (EFI_IFR_GUID_LABEL *)HiiCreateGuidOpCode (
++                                            SubEndHandle,
++                                            &gEfiIfrTianoGuid,
++                                            NULL,
++                                            sizeof (EFI_IFR_GUID_LABEL)
++                                            );
++      ASSERT ((SubStartLabel != NULL) && (SubEndLabel != NULL));
++      SubStartLabel->ExtendOpCode = EFI_IFR_EXTEND_OP_LABEL;
++      SubStartLabel->Number       = (UINT16)(LABEL_SUBFORM_START_BASE + SubFormIndex);
++      SubEndLabel->ExtendOpCode   = EFI_IFR_EXTEND_OP_LABEL;
++      SubEndLabel->Number         = (UINT16)(LABEL_SUBFORM_END_BASE + SubFormIndex);
++
++      CfrPopulateFormBody (CfrFormHob, FormHeaderLength, SubStartHandle);
++
++      Status = HiiUpdateForm (
++                 mSetupMenuPrivate.HiiHandle,
++                 &mSetupMenuFormsetGuid,
++                 SubFormId,
++                 SubStartHandle,
++                 SubEndHandle
++                 );
++      ASSERT_EFI_ERROR (Status);
++
++      HiiFreeOpCodeHandle (SubStartHandle);
++      HiiFreeOpCodeHandle (SubEndHandle);
++      SubFormIndex++;
++    } else {
++      UINTN  ProcessedLength = 0;
++      CfrProcessFormOption (CfrFormHob, RootStartHandle, &ProcessedLength);
++      CfrPopulateFormBody (CfrFormHob, ProcessedLength, RootStartHandle);
++    }
+ 
+     GuidHob = GetNextGuidHob (&gEfiCfrSetupMenuFormGuid, GET_NEXT_HOB (GuidHob));
+   }
+ 
+-  //
+-  // Submit updates
+-  //
+   Status = HiiUpdateForm (
+              mSetupMenuPrivate.HiiHandle,
+              &mSetupMenuFormsetGuid,
+              SETUP_MENU_FORM_ID,
+-             StartOpCodeHandle,
+-             EndOpCodeHandle
++             RootStartHandle,
++             RootEndHandle
+              );
+   ASSERT_EFI_ERROR (Status);
+ 
+-  HiiFreeOpCodeHandle (StartOpCodeHandle);
+-  HiiFreeOpCodeHandle (EndOpCodeHandle);
++  HiiFreeOpCodeHandle (RootStartHandle);
++  HiiFreeOpCodeHandle (RootEndHandle);
+ }
+diff --git a/UefiPayloadPkg/CfrSetupMenuDxe/SetupMenuHii.c b/UefiPayloadPkg/CfrSetupMenuDxe/SetupMenuHii.c
+index e725894a40..8841f350bf 100644
+--- a/UefiPayloadPkg/CfrSetupMenuDxe/SetupMenuHii.c
++++ b/UefiPayloadPkg/CfrSetupMenuDxe/SetupMenuHii.c
+@@ -13,6 +13,7 @@
+ #include <Library/DevicePathLib.h>
+ #include <Library/HiiLib.h>
+ #include <Library/MemoryAllocationLib.h>
++#include <Library/MysticLightLib.h>
+ #include <Library/UefiHiiServicesLib.h>
+ #include <Library/UefiLib.h>
+ #include <Library/UefiBootServicesTableLib.h>
+@@ -264,6 +265,10 @@ SetupMenuRouteConfig (
+ 
+   ASSERT_EFI_ERROR (Status);
+ 
++  if (!EFI_ERROR (Status) && (StrnCmp (VariableName, L"mystic_", 7) == 0)) {
++    MysticLightStageSavedNvram ();
++  }
++
+   FreePool (VariableName);
+   if (VariableOption != NULL) {
+     FreePool (VariableOption);
+@@ -299,5 +304,56 @@ SetupMenuCallback (
+   OUT EFI_BROWSER_ACTION_REQUEST             *ActionRequest
+   )
+ {
+-  return EFI_SUCCESS;
++  UINT32  NewVal;
++
++  if ((This == NULL) || (ActionRequest == NULL)) {
++    return EFI_INVALID_PARAMETER;
++  }
++
++  *ActionRequest = EFI_BROWSER_ACTION_REQUEST_NONE;
++
++  if (!MysticLightHandlesQuestion (QuestionId)) {
++    return EFI_UNSUPPORTED;
++  }
++
++  if (Action == EFI_BROWSER_ACTION_SUBMITTED) {
++    MysticLightFlushPendingNvram ();
++    return EFI_SUCCESS;
++  }
++
++  if (Action == EFI_BROWSER_ACTION_FORM_OPEN) {
++    MysticLightPreviewFormOpen ();
++    return EFI_SUCCESS;
++  }
++
++  if (Action == EFI_BROWSER_ACTION_FORM_CLOSE) {
++    MysticLightPreviewFormClose ();
++    return EFI_SUCCESS;
++  }
++
++  if (Action == EFI_BROWSER_ACTION_DEFAULT_STANDARD) {
++    MysticLightPreviewResetQuestionDefault (QuestionId);
++    return EFI_UNSUPPORTED;
++  }
++
++  if ((Action == EFI_BROWSER_ACTION_CHANGED) && (Value != NULL)) {
++    switch (Type) {
++      case EFI_IFR_TYPE_NUM_SIZE_8:
++      case EFI_IFR_TYPE_BOOLEAN:
++        NewVal = Value->u8;
++        break;
++      case EFI_IFR_TYPE_NUM_SIZE_16:
++        NewVal = Value->u16;
++        break;
++      case EFI_IFR_TYPE_NUM_SIZE_32:
++      default:
++        NewVal = Value->u32;
++        break;
++    }
++
++    MysticLightPreviewUpdateQuestion (QuestionId, NewVal);
++    return EFI_SUCCESS;
++  }
++
++  return EFI_UNSUPPORTED;
+ }
+diff --git a/UefiPayloadPkg/CfrSetupMenuDxe/SetupMenuNVDataStruc.h b/UefiPayloadPkg/CfrSetupMenuDxe/SetupMenuNVDataStruc.h
+index 1e3b2a80e1..e8a84858e7 100644
+--- a/UefiPayloadPkg/CfrSetupMenuDxe/SetupMenuNVDataStruc.h
++++ b/UefiPayloadPkg/CfrSetupMenuDxe/SetupMenuNVDataStruc.h
+@@ -14,9 +14,16 @@
+     0x93E6FCD9, 0x8E17, 0x43DF, { 0xB7, 0xF0, 0x91, 0x3E, 0x58, 0xB1, 0xA7, 0x89 } \
+   }
+ 
+-#define SETUP_MENU_FORM_ID   0x0001
+-#define LABEL_RT_COMP_START  0x0001
+-#define CFR_COMPONENT_START  0x1000
+-#define LABEL_RT_COMP_END    0xefff
++#define SETUP_MENU_FORM_ID        0x0001
++#define LABEL_RT_COMP_START       0x0001
++#define LABEL_RT_COMP_END         0x00ff
++
++#define CFR_MAX_SUBFORMS          16
++#define CFR_SUBFORM_ID_BASE       0x0100
++#define LABEL_SUBFORM_START_BASE  0x0200
++#define LABEL_SUBFORM_END_BASE    0x0300
++#define CFR_GOTO_QUESTION_BASE    0x0400
++
++#define CFR_COMPONENT_START       0x1000
+ 
+ #endif
+diff --git a/UefiPayloadPkg/CfrSetupMenuDxe/SetupMenuStrings.uni b/UefiPayloadPkg/CfrSetupMenuDxe/SetupMenuStrings.uni
+index 708e224e5f..73171e9d79 100644
+--- a/UefiPayloadPkg/CfrSetupMenuDxe/SetupMenuStrings.uni
++++ b/UefiPayloadPkg/CfrSetupMenuDxe/SetupMenuStrings.uni
+@@ -5,16 +5,35 @@
+ #langdef   en-US "English"
+ #langdef   fr-FR "Français"
+ 
+-#string STR_CFR_MENU_TITLE  #language en-US  "Platform Setup Menu"
+-                            #language fr-FR  "Platform Setup Menu"
+-#string STR_CFR_MENU_HELP   #language en-US  "This menu lets you configure the bootloader options"
+-                            #language fr-FR  "This menu lets you configure the bootloader options"
+-#string STR_EMPTY_STRING    #language en-US  ""
+-                            #language fr-FR  ""
+-#string STR_INVALID_STRING  #language en-US  "INVALID"
+-                            #language fr-FR  "INVALID"
++#string STR_CFR_MENU_TITLE       #language en-US  "Platform Setup Menu"
++                                 #language fr-FR  "Platform Setup Menu"
++#string STR_CFR_MENU_HELP        #language en-US  "Configure motherboard hardware, monitoring, overclocking, memory, power, and security"
++                                 #language fr-FR  "Configure motherboard hardware, monitoring, overclocking, memory, power, and security"
++#string STR_CFR_SUBFORM_HELP     #language en-US  "Open settings and status for this hardware category"
++                                 #language fr-FR  "Open settings and status for this hardware category"
++#string STR_EMPTY_STRING         #language en-US  ""
++                                 #language fr-FR  ""
++#string STR_INVALID_STRING       #language en-US  "INVALID"
++                                 #language fr-FR  "INVALID"
+ 
+-#string STR_BOOL_ENABLED    #language en-US  "Enabled"
+-                            #language fr-FR  "Enabled"
+-#string STR_BOOL_DISABLED   #language en-US  "Disabled"
+-                            #language fr-FR  "Disabled"
++#string STR_BOOL_ENABLED         #language en-US  "Enabled"
++                                 #language fr-FR  "Enabled"
++#string STR_BOOL_DISABLED        #language en-US  "Disabled"
++                                 #language fr-FR  "Disabled"
++
++#string STR_CFR_SUBFORM_0_TITLE  #language en-US  ""
++#string STR_CFR_SUBFORM_1_TITLE  #language en-US  ""
++#string STR_CFR_SUBFORM_2_TITLE  #language en-US  ""
++#string STR_CFR_SUBFORM_3_TITLE  #language en-US  ""
++#string STR_CFR_SUBFORM_4_TITLE  #language en-US  ""
++#string STR_CFR_SUBFORM_5_TITLE  #language en-US  ""
++#string STR_CFR_SUBFORM_6_TITLE  #language en-US  ""
++#string STR_CFR_SUBFORM_7_TITLE  #language en-US  ""
++#string STR_CFR_SUBFORM_8_TITLE  #language en-US  ""
++#string STR_CFR_SUBFORM_9_TITLE  #language en-US  ""
++#string STR_CFR_SUBFORM_10_TITLE #language en-US  ""
++#string STR_CFR_SUBFORM_11_TITLE #language en-US  ""
++#string STR_CFR_SUBFORM_12_TITLE #language en-US  ""
++#string STR_CFR_SUBFORM_13_TITLE #language en-US  ""
++#string STR_CFR_SUBFORM_14_TITLE #language en-US  ""
++#string STR_CFR_SUBFORM_15_TITLE #language en-US  ""
+diff --git a/UefiPayloadPkg/CfrSetupMenuDxe/SetupMenuVfr.Vfr b/UefiPayloadPkg/CfrSetupMenuDxe/SetupMenuVfr.Vfr
+index 725c7682be..f8856c7f98 100644
+--- a/UefiPayloadPkg/CfrSetupMenuDxe/SetupMenuVfr.Vfr
++++ b/UefiPayloadPkg/CfrSetupMenuDxe/SetupMenuVfr.Vfr
+@@ -1,5 +1,5 @@
+ /** @file
+-  Setup Menu formset.
++  Setup Menu formset with dedicated sub-forms per top-level CFR category.
+ 
+   Copyright (c) 2023, 9elements GmbH.<BR>
+   SPDX-License-Identifier: BSD-2-Clause-Patent
+@@ -18,14 +18,88 @@ formset
+ 
+   form formid = SETUP_MENU_FORM_ID,
+     title = STRING_TOKEN(STR_CFR_MENU_TITLE);
+-
+-    /**
+-      Sections for runtime components
+-
+-    **/
+     label LABEL_RT_COMP_START;
+     label LABEL_RT_COMP_END;
++  endform;
+ 
++  form formid = 0x0100, title = STRING_TOKEN(STR_CFR_SUBFORM_0_TITLE);
++    label 0x0200;
++    label 0x0300;
++  endform;
++
++  form formid = 0x0101, title = STRING_TOKEN(STR_CFR_SUBFORM_1_TITLE);
++    label 0x0201;
++    label 0x0301;
++  endform;
++
++  form formid = 0x0102, title = STRING_TOKEN(STR_CFR_SUBFORM_2_TITLE);
++    label 0x0202;
++    label 0x0302;
++  endform;
++
++  form formid = 0x0103, title = STRING_TOKEN(STR_CFR_SUBFORM_3_TITLE);
++    label 0x0203;
++    label 0x0303;
++  endform;
++
++  form formid = 0x0104, title = STRING_TOKEN(STR_CFR_SUBFORM_4_TITLE);
++    label 0x0204;
++    label 0x0304;
++  endform;
++
++  form formid = 0x0105, title = STRING_TOKEN(STR_CFR_SUBFORM_5_TITLE);
++    label 0x0205;
++    label 0x0305;
++  endform;
++
++  form formid = 0x0106, title = STRING_TOKEN(STR_CFR_SUBFORM_6_TITLE);
++    label 0x0206;
++    label 0x0306;
++  endform;
++
++  form formid = 0x0107, title = STRING_TOKEN(STR_CFR_SUBFORM_7_TITLE);
++    label 0x0207;
++    label 0x0307;
++  endform;
++
++  form formid = 0x0108, title = STRING_TOKEN(STR_CFR_SUBFORM_8_TITLE);
++    label 0x0208;
++    label 0x0308;
++  endform;
++
++  form formid = 0x0109, title = STRING_TOKEN(STR_CFR_SUBFORM_9_TITLE);
++    label 0x0209;
++    label 0x0309;
++  endform;
++
++  form formid = 0x010A, title = STRING_TOKEN(STR_CFR_SUBFORM_10_TITLE);
++    label 0x020A;
++    label 0x030A;
++  endform;
++
++  form formid = 0x010B, title = STRING_TOKEN(STR_CFR_SUBFORM_11_TITLE);
++    label 0x020B;
++    label 0x030B;
++  endform;
++
++  form formid = 0x010C, title = STRING_TOKEN(STR_CFR_SUBFORM_12_TITLE);
++    label 0x020C;
++    label 0x030C;
++  endform;
++
++  form formid = 0x010D, title = STRING_TOKEN(STR_CFR_SUBFORM_13_TITLE);
++    label 0x020D;
++    label 0x030D;
++  endform;
++
++  form formid = 0x010E, title = STRING_TOKEN(STR_CFR_SUBFORM_14_TITLE);
++    label 0x020E;
++    label 0x030E;
++  endform;
++
++  form formid = 0x010F, title = STRING_TOKEN(STR_CFR_SUBFORM_15_TITLE);
++    label 0x020F;
++    label 0x030F;
+   endform;
+ 
+ endformset;
+diff --git a/UefiPayloadPkg/Include/Library/MysticLightLib.h b/UefiPayloadPkg/Include/Library/MysticLightLib.h
+new file mode 100644
+index 0000000000..f49eba6a64
+--- /dev/null
++++ b/UefiPayloadPkg/Include/Library/MysticLightLib.h
+@@ -0,0 +1,117 @@
++/** @file
++  MSI Mystic Light USB HID RGB Controller (1462:7d98) library for POST init
++  and zero-flash-wear live LED preview inside BIOS Setup.
++
++  SPDX-License-Identifier: BSD-2-Clause-Patent
++**/
++
++#pragma once
++
++#include <Uefi.h>
++#include <Protocol/HiiConfigAccess.h>
++
++/**
++  Return TRUE if OptionName is a live-previewable Mystic Light CFR option
++  (excludes mystic_light_usb_port which requires a PCH USB port reset).
++**/
++BOOLEAN
++EFIAPI
++MysticLightIsLiveCfrOption (
++  IN CONST CHAR8  *OptionName
++  );
++
++/**
++  Reset registered Mystic Light HII QuestionId bindings before rebuilding CFR forms.
++**/
++VOID
++EFIAPI
++MysticLightResetQuestions (
++  VOID
++  );
++
++/**
++  Register a CFR HII QuestionId for live LED preview callbacks in BIOS Setup.
++**/
++VOID
++EFIAPI
++MysticLightRegisterQuestion (
++  IN EFI_QUESTION_ID  QuestionId,
++  IN CONST CHAR8      *OptionName,
++  IN UINT32           DefaultValue
++  );
++
++/**
++  Return TRUE if QuestionId belongs to the Mystic Light RGB live-preview set.
++**/
++BOOLEAN
++EFIAPI
++MysticLightHandlesQuestion (
++  IN EFI_QUESTION_ID  QuestionId
++  );
++
++/**
++  Handle FORM_OPEN on the Mystic Light RGB Setup form by snapshotting NVRAM state.
++**/
++VOID
++EFIAPI
++MysticLightPreviewFormOpen (
++  VOID
++  );
++
++/**
++  Live-preview an uncommitted Setup UI change in volatile MCU RAM (save_data = 0x00).
++**/
++VOID
++EFIAPI
++MysticLightPreviewUpdateQuestion (
++  IN EFI_QUESTION_ID  QuestionId,
++  IN UINT32           NewValue
++  );
++
++/**
++  Live-preview F9 default reset for QuestionId in volatile MCU RAM.
++**/
++VOID
++EFIAPI
++MysticLightPreviewResetQuestionDefault (
++  IN EFI_QUESTION_ID  QuestionId
++  );
++
++/**
++  Handle FORM_CLOSE: if uncommitted preview edits were discarded, restore saved NVRAM state.
++**/
++VOID
++EFIAPI
++MysticLightPreviewFormClose (
++  VOID
++  );
++
++/**
++  Stage newly saved gEficorebootNvDataGuid Mystic Light settings in volatile
++  MCU RAM during per-variable RouteConfig, deferring the single MCU flash write
++  (save_data = 0x01) until form submission / close / ReadyToBoot completes.
++**/
++VOID
++EFIAPI
++MysticLightStageSavedNvram (
++  VOID
++  );
++
++/**
++  Flush any pending staged Mystic Light NVRAM changes to MCU flash once.
++**/
++VOID
++EFIAPI
++MysticLightFlushPendingNvram (
++  VOID
++  );
++
++/**
++  Apply saved gEficorebootNvDataGuid Mystic Light settings to 1462:7d98 and
++  persist to MCU flash (save_data = 0x01) when changed.
++**/
++VOID
++EFIAPI
++MysticLightCommitSavedNvram (
++  IN BOOLEAN  ForceRecheck
++  );
+diff --git a/UefiPayloadPkg/Library/MysticLightLib/MysticLightLib.c b/UefiPayloadPkg/Library/MysticLightLib/MysticLightLib.c
+new file mode 100644
+index 0000000000..ce556942e6
+--- /dev/null
++++ b/UefiPayloadPkg/Library/MysticLightLib/MysticLightLib.c
+@@ -0,0 +1,944 @@
++/** @file
++  MSI Mystic Light USB HID RGB Controller (1462:7d98) library for POST init
++  and zero-flash-wear live LED preview inside BIOS Setup.
++
++  Supports:
++    - OEM 152_SioProtocol 64-byte Report 0x01 master switch (0xB0 / 0xBA / 0xBB)
++    - 185-byte Feature Report 0x52 Sync-All, Independent Per-Header (JRGB1,
++      JARGB_V2_1, JARGB_V2_2), Speed, Brightness, 8 Color Presets + Custom
++      0-255 R/G/B, and Per-Header Addressable LED Counts (1-240)
++    - Real-time volatile RAM preview (byte[184] = 0x00) while clicking in BIOS
++      Setup, automatic revert on Discard, and flash commit (byte[184] = 0x01)
++      only when bytes[0..183] differ from saved MCU state.
++
++  SPDX-License-Identifier: BSD-2-Clause-Patent
++**/
++
++#include <PiDxe.h>
++#include <Guid/EventGroup.h>
++#include <Library/BaseLib.h>
++#include <Library/BaseMemoryLib.h>
++#include <Library/DebugLib.h>
++#include <Library/MemoryAllocationLib.h>
++#include <Library/MysticLightLib.h>
++#include <Library/UefiBootServicesTableLib.h>
++#include <Library/UefiRuntimeServicesTableLib.h>
++#include <Protocol/UsbIo.h>
++
++extern EFI_GUID  gEficorebootNvDataGuid;
++
++#define MYSTIC_LIGHT_VID           0x1462
++#define MYSTIC_LIGHT_PID           0x7D98
++#define MYSTIC_LIGHT_CMD_LEN       64
++#define MYSTIC_LIGHT_REPORT52_LEN  185
++
++#define MYSTIC_CMD_HANDSHAKE     0xB0
++#define MYSTIC_CMD_QUERY_ENABLE  0xBA
++#define MYSTIC_CMD_SET_ENABLE    0xBB
++#define MYSTIC_ACK_MAGIC         0x5A
++
++#define MYSTIC_CTRL_SYNC_ALL     0
++#define MYSTIC_CTRL_PER_HEADER   1
++#define MYSTIC_CTRL_PASSTHROUGH  2
++#define MYSTIC_CTRL_MAX          2
++
++#define MYSTIC_MODE_KEEP_OS          0
++#define MYSTIC_MODE_RAINBOW_WAVE     1
++#define MYSTIC_MODE_STATIC           2
++#define MYSTIC_MODE_BREATHING        3
++#define MYSTIC_MODE_COLOR_CYCLE      4
++#define MYSTIC_MODE_FLASHING         5
++#define MYSTIC_MODE_DOUBLE_FLASHING  6
++#define MYSTIC_MODE_OFF              7
++#define MYSTIC_MODE_MAX              7
++
++#define MYSTIC_COLOR_CUSTOM  8
++
++typedef enum {
++  MysticFieldEnable = 0,
++  MysticFieldCtrlMode,
++  MysticFieldSyncMode,
++  MysticFieldSyncSpeed,
++  MysticFieldSyncBright,
++  MysticFieldSyncColor,
++  MysticFieldSyncR,
++  MysticFieldSyncG,
++  MysticFieldSyncB,
++  MysticFieldJrgb1Mode,
++  MysticFieldJrgb1Speed,
++  MysticFieldJrgb1Bright,
++  MysticFieldJrgb1Color,
++  MysticFieldJrgb1R,
++  MysticFieldJrgb1G,
++  MysticFieldJrgb1B,
++  MysticFieldJargb1Mode,
++  MysticFieldJargb1Speed,
++  MysticFieldJargb1Bright,
++  MysticFieldJargb1Color,
++  MysticFieldJargb1R,
++  MysticFieldJargb1G,
++  MysticFieldJargb1B,
++  MysticFieldJargb2Mode,
++  MysticFieldJargb2Speed,
++  MysticFieldJargb2Bright,
++  MysticFieldJargb2Color,
++  MysticFieldJargb2R,
++  MysticFieldJargb2G,
++  MysticFieldJargb2B,
++  MysticFieldJargb1Leds,
++  MysticFieldJargb2Leds,
++  MysticFieldCount
++} MYSTIC_FIELD_ID;
++
++typedef struct {
++  CONST CHAR8      *AsciiName;
++  CONST CHAR16     *UnicodeName;
++  MYSTIC_FIELD_ID  FieldId;
++  UINT32           DefaultValue;
++} MYSTIC_OPTION_SPEC;
++
++typedef struct {
++  UINT8  Mode;
++  UINT8  Speed;
++  UINT8  Brightness;
++  UINT8  ColorPreset;
++  UINT8  Red;
++  UINT8  Green;
++  UINT8  Blue;
++} MYSTIC_ZONE_CFG;
++
++typedef struct {
++  UINT8            Enable;
++  UINT8            CtrlMode;
++  MYSTIC_ZONE_CFG  Sync;
++  MYSTIC_ZONE_CFG  Jrgb1;
++  MYSTIC_ZONE_CFG  Jargb1;
++  MYSTIC_ZONE_CFG  Jargb2;
++  UINT8            Jargb1Leds;
++  UINT8            Jargb2Leds;
++} MYSTIC_LIGHT_CFG;
++
++typedef struct {
++  EFI_QUESTION_ID  QuestionId;
++  MYSTIC_FIELD_ID  FieldId;
++  UINT32           DefaultValue;
++} MYSTIC_QUESTION_BINDING;
++
++STATIC CONST MYSTIC_OPTION_SPEC  mMysticOptionSpecs[] = {
++  { "mystic_light_usb",        L"mystic_light_usb",        MysticFieldEnable,       1   },
++  { "mystic_ctrl_mode",        L"mystic_ctrl_mode",        MysticFieldCtrlMode,     0   },
++  { "mystic_light_mode",       L"mystic_light_mode",       MysticFieldSyncMode,     1   },
++  { "mystic_light_speed",      L"mystic_light_speed",      MysticFieldSyncSpeed,    0   },
++  { "mystic_light_brightness", L"mystic_light_brightness", MysticFieldSyncBright,   10  },
++  { "mystic_light_color",      L"mystic_light_color",      MysticFieldSyncColor,    0   },
++  { "mystic_custom_r",         L"mystic_custom_r",         MysticFieldSyncR,        255 },
++  { "mystic_custom_g",         L"mystic_custom_g",         MysticFieldSyncG,        0   },
++  { "mystic_custom_b",         L"mystic_custom_b",         MysticFieldSyncB,        128 },
++  { "mystic_jrgb1_mode",       L"mystic_jrgb1_mode",       MysticFieldJrgb1Mode,    2   },
++  { "mystic_jrgb1_speed",      L"mystic_jrgb1_speed",      MysticFieldJrgb1Speed,   1   },
++  { "mystic_jrgb1_brightness", L"mystic_jrgb1_brightness", MysticFieldJrgb1Bright,  10  },
++  { "mystic_jrgb1_color",      L"mystic_jrgb1_color",      MysticFieldJrgb1Color,   0   },
++  { "mystic_jrgb1_r",          L"mystic_jrgb1_r",          MysticFieldJrgb1R,       255 },
++  { "mystic_jrgb1_g",          L"mystic_jrgb1_g",          MysticFieldJrgb1G,       0   },
++  { "mystic_jrgb1_b",          L"mystic_jrgb1_b",          MysticFieldJrgb1B,       0   },
++  { "mystic_jargb1_mode",      L"mystic_jargb1_mode",      MysticFieldJargb1Mode,   1   },
++  { "mystic_jargb1_speed",     L"mystic_jargb1_speed",     MysticFieldJargb1Speed,  0   },
++  { "mystic_jargb1_brightness",L"mystic_jargb1_brightness",MysticFieldJargb1Bright, 10  },
++  { "mystic_jargb1_color",     L"mystic_jargb1_color",     MysticFieldJargb1Color,  2   },
++  { "mystic_jargb1_r",         L"mystic_jargb1_r",         MysticFieldJargb1R,      0   },
++  { "mystic_jargb1_g",         L"mystic_jargb1_g",         MysticFieldJargb1G,      255 },
++  { "mystic_jargb1_b",         L"mystic_jargb1_b",         MysticFieldJargb1B,      255 },
++  { "mystic_jargb2_mode",      L"mystic_jargb2_mode",      MysticFieldJargb2Mode,   1   },
++  { "mystic_jargb2_speed",     L"mystic_jargb2_speed",     MysticFieldJargb2Speed,  0   },
++  { "mystic_jargb2_brightness",L"mystic_jargb2_brightness",MysticFieldJargb2Bright, 10  },
++  { "mystic_jargb2_color",     L"mystic_jargb2_color",     MysticFieldJargb2Color,  5   },
++  { "mystic_jargb2_r",         L"mystic_jargb2_r",         MysticFieldJargb2R,      160 },
++  { "mystic_jargb2_g",         L"mystic_jargb2_g",         MysticFieldJargb2G,      0   },
++  { "mystic_jargb2_b",         L"mystic_jargb2_b",         MysticFieldJargb2B,      255 },
++  { "mystic_jargb1_leds",      L"mystic_jargb1_leds",      MysticFieldJargb1Leds,   100 },
++  { "mystic_jargb2_leds",      L"mystic_jargb2_leds",      MysticFieldJargb2Leds,   100 },
++};
++
++STATIC CONST UINT8  mFactoryReport52[MYSTIC_LIGHT_REPORT52_LEN] = {
++  0x52,
++  0x19, 0xFF, 0x00, 0x00, 0x28, 0x00, 0xFF, 0x00, 0x80, 0x00,
++  0x1A, 0xFF, 0x00, 0x00, 0x28, 0x00, 0xFF, 0x00, 0x80, 0x00,
++  0x1A, 0xFF, 0x00, 0x00, 0x28, 0x00, 0xFF, 0x00, 0x80, 0x00,
++  0x1A, 0xFF, 0x00, 0x00, 0x28, 0xFF, 0x00, 0x00, 0x00, 0x00, 0x64,
++  0x1A, 0xFF, 0x00, 0x00, 0x28, 0xFF, 0x00, 0x00, 0x00, 0x00, 0x64,
++  0x00, 0x00, 0x00, 0x00, 0x28, 0x00, 0x00, 0x00, 0x80, 0x00, 0x0C,
++  0x01, 0xFF, 0x00, 0x00, 0x28, 0x00, 0xFF, 0x00, 0x80, 0x00,
++  0x1A, 0xFF, 0x00, 0x00, 0xA8, 0xFF, 0x00, 0x00, 0x01, 0x04,
++  0x01, 0xFF, 0x00, 0x00, 0x28, 0x00, 0xFF, 0x00, 0x80, 0x00,
++  0x01, 0xFF, 0x00, 0x00, 0x28, 0x00, 0xFF, 0x00, 0x80, 0x00,
++  0x01, 0xFF, 0x00, 0x00, 0x28, 0x00, 0xFF, 0x00, 0x80, 0x00,
++  0x01, 0xFF, 0x00, 0x00, 0x28, 0x00, 0xFF, 0x00, 0x80, 0x00,
++  0x00, 0xFF, 0x00, 0x00, 0x28, 0x00, 0xFF, 0x00, 0x80, 0x00,
++  0x19, 0xFF, 0x00, 0x00, 0x28, 0x00, 0xFF, 0x00, 0x00, 0x00,
++  0x01, 0xFF, 0x00, 0x00, 0x28, 0x00, 0xFF, 0x00, 0x80, 0x05,
++  0x01, 0xFF, 0x00, 0x00, 0x28, 0x00, 0xFF, 0x00, 0x80, 0x05,
++  0x01, 0xFF, 0x00, 0x00, 0x28, 0x00, 0xFF, 0x00, 0x80, 0x05,
++  0x01, 0xFF, 0x00, 0x00, 0x28, 0x00, 0xFF, 0x00, 0x80, 0x05,
++  0x00
++};
++
++STATIC CONST UINT8  mZoneOffsets[18] = {
++  1, 11, 21, 31, 42, 53, 64, 74, 84, 94, 104, 114, 124, 134, 144, 154, 164, 174
++};
++
++STATIC CONST UINT8  mColorPalette[8][3] = {
++  { 0xFF, 0x00, 0x00 }, // 0: MSI Red
++  { 0xFF, 0xFF, 0xFF }, // 1: Pure White
++  { 0x00, 0xFF, 0xFF }, // 2: Cyber Cyan
++  { 0x00, 0x50, 0xFF }, // 3: Ocean Blue
++  { 0x00, 0xFF, 0x20 }, // 4: Emerald Green
++  { 0xA0, 0x00, 0xFF }, // 5: Royal Purple
++  { 0xFF, 0x8C, 0x00 }, // 6: Amber Gold
++  { 0xFF, 0x20, 0x80 }, // 7: Sakura Pink
++};
++
++STATIC MYSTIC_QUESTION_BINDING  mBindings[64];
++STATIC UINTN                    mBindingCount           = 0;
++STATIC MYSTIC_LIGHT_CFG         mPreviewCfg;
++STATIC BOOLEAN                  mFormOpenLoaded         = FALSE;
++STATIC BOOLEAN                  mPreviewDirty           = FALSE;
++STATIC BOOLEAN                  mNvramFlashPending      = FALSE;
++STATIC EFI_EVENT                mMysticReadyToBootEvent = NULL;
++STATIC BOOLEAN                  mCommittedValid         = FALSE;
++STATIC MYSTIC_LIGHT_CFG         mLastCommittedCfg;
++
++STATIC
++UINT32
++MysticGetCfrUint (
++  IN CONST CHAR16  *Name,
++  IN UINT32        DefaultValue
++  )
++{
++  EFI_STATUS  Status;
++  UINT64      Raw;
++  UINTN       DataSize;
++
++  Raw      = 0;
++  DataSize = sizeof (Raw);
++  Status   = gRT->GetVariable (
++                    (CHAR16 *)Name,
++                    &gEficorebootNvDataGuid,
++                    NULL,
++                    &DataSize,
++                    &Raw
++                    );
++  if (EFI_ERROR (Status) || (DataSize == 0)) {
++    return DefaultValue;
++  }
++
++  return (UINT32)Raw;
++}
++
++STATIC
++VOID
++MysticSetCfgField (
++  IN OUT MYSTIC_LIGHT_CFG  *Cfg,
++  IN     MYSTIC_FIELD_ID   FieldId,
++  IN     UINT32            Val
++  )
++{
++  switch (FieldId) {
++    case MysticFieldEnable:       Cfg->Enable            = (Val != 0) ? 1 : 0; break;
++    case MysticFieldCtrlMode:     Cfg->CtrlMode          = (UINT8)Val; break;
++    case MysticFieldSyncMode:     Cfg->Sync.Mode         = (UINT8)Val; break;
++    case MysticFieldSyncSpeed:    Cfg->Sync.Speed        = (UINT8)Val; break;
++    case MysticFieldSyncBright:   Cfg->Sync.Brightness   = (UINT8)Val; break;
++    case MysticFieldSyncColor:    Cfg->Sync.ColorPreset  = (UINT8)Val; break;
++    case MysticFieldSyncR:        Cfg->Sync.Red          = (UINT8)Val; break;
++    case MysticFieldSyncG:        Cfg->Sync.Green        = (UINT8)Val; break;
++    case MysticFieldSyncB:        Cfg->Sync.Blue         = (UINT8)Val; break;
++    case MysticFieldJrgb1Mode:    Cfg->Jrgb1.Mode        = (UINT8)Val; break;
++    case MysticFieldJrgb1Speed:   Cfg->Jrgb1.Speed       = (UINT8)Val; break;
++    case MysticFieldJrgb1Bright:  Cfg->Jrgb1.Brightness  = (UINT8)Val; break;
++    case MysticFieldJrgb1Color:   Cfg->Jrgb1.ColorPreset = (UINT8)Val; break;
++    case MysticFieldJrgb1R:       Cfg->Jrgb1.Red         = (UINT8)Val; break;
++    case MysticFieldJrgb1G:       Cfg->Jrgb1.Green       = (UINT8)Val; break;
++    case MysticFieldJrgb1B:       Cfg->Jrgb1.Blue        = (UINT8)Val; break;
++    case MysticFieldJargb1Mode:   Cfg->Jargb1.Mode       = (UINT8)Val; break;
++    case MysticFieldJargb1Speed:  Cfg->Jargb1.Speed      = (UINT8)Val; break;
++    case MysticFieldJargb1Bright: Cfg->Jargb1.Brightness = (UINT8)Val; break;
++    case MysticFieldJargb1Color:  Cfg->Jargb1.ColorPreset= (UINT8)Val; break;
++    case MysticFieldJargb1R:      Cfg->Jargb1.Red        = (UINT8)Val; break;
++    case MysticFieldJargb1G:      Cfg->Jargb1.Green      = (UINT8)Val; break;
++    case MysticFieldJargb1B:      Cfg->Jargb1.Blue       = (UINT8)Val; break;
++    case MysticFieldJargb2Mode:   Cfg->Jargb2.Mode       = (UINT8)Val; break;
++    case MysticFieldJargb2Speed:  Cfg->Jargb2.Speed      = (UINT8)Val; break;
++    case MysticFieldJargb2Bright: Cfg->Jargb2.Brightness = (UINT8)Val; break;
++    case MysticFieldJargb2Color:  Cfg->Jargb2.ColorPreset= (UINT8)Val; break;
++    case MysticFieldJargb2R:      Cfg->Jargb2.Red        = (UINT8)Val; break;
++    case MysticFieldJargb2G:      Cfg->Jargb2.Green      = (UINT8)Val; break;
++    case MysticFieldJargb2B:      Cfg->Jargb2.Blue       = (UINT8)Val; break;
++    case MysticFieldJargb1Leds:   Cfg->Jargb1Leds        = (UINT8)Val; break;
++    case MysticFieldJargb2Leds:   Cfg->Jargb2Leds        = (UINT8)Val; break;
++    default: break;
++  }
++}
++
++STATIC
++VOID
++MysticLoadCfgFromNvram (
++  OUT MYSTIC_LIGHT_CFG  *Cfg
++  )
++{
++  UINTN  Idx;
++
++  ZeroMem (Cfg, sizeof (*Cfg));
++  for (Idx = 0; Idx < ARRAY_SIZE (mMysticOptionSpecs); Idx++) {
++    MysticSetCfgField (
++      Cfg,
++      mMysticOptionSpecs[Idx].FieldId,
++      MysticGetCfrUint (mMysticOptionSpecs[Idx].UnicodeName, mMysticOptionSpecs[Idx].DefaultValue)
++      );
++  }
++}
++
++STATIC
++VOID
++MysticResolveZoneRgb (
++  IN  CONST MYSTIC_ZONE_CFG  *ZoneCfg,
++  OUT UINT8                  *Red,
++  OUT UINT8                  *Green,
++  OUT UINT8                  *Blue
++  )
++{
++  UINT8  Preset;
++
++  if (ZoneCfg->ColorPreset == MYSTIC_COLOR_CUSTOM) {
++    *Red   = ZoneCfg->Red;
++    *Green = ZoneCfg->Green;
++    *Blue  = ZoneCfg->Blue;
++    return;
++  }
++
++  Preset = (ZoneCfg->ColorPreset < 8) ? ZoneCfg->ColorPreset : 0;
++  *Red   = mColorPalette[Preset][0];
++  *Green = mColorPalette[Preset][1];
++  *Blue  = mColorPalette[Preset][2];
++}
++
++STATIC
++VOID
++MysticApplyZone (
++  IN OUT UINT8                  *OutReport,
++  IN     UINT8                  Zone,
++  IN     CONST MYSTIC_ZONE_CFG  *ZoneCfg,
++  IN     BOOLEAN                IsAnalog12V
++  )
++{
++  UINT8    Bright;
++  UINT8    BrightBits;
++  UINT8    SpeedBits;
++  BOOLEAN  UseWave;
++  UINT8    Effect;
++  UINT8    Red;
++  UINT8    Green;
++  UINT8    Blue;
++
++  Bright     = ((ZoneCfg->Brightness == 0) || (ZoneCfg->Brightness > 10)) ? 10 : ZoneCfg->Brightness;
++  BrightBits = (UINT8)((Bright & 0x0FU) << 2);
++  SpeedBits  = (UINT8)(((ZoneCfg->Speed <= 2) ? ZoneCfg->Speed : 0U) & 0x03U);
++
++  if ((ZoneCfg->Mode == MYSTIC_MODE_OFF) || (ZoneCfg->Mode == MYSTIC_MODE_KEEP_OS)) {
++    OutReport[Zone + 0] = 0x00;
++    OutReport[Zone + 1] = 0x00;
++    OutReport[Zone + 2] = 0x00;
++    OutReport[Zone + 3] = 0x00;
++    OutReport[Zone + 4] = (UINT8)((OutReport[Zone + 4] & 0x80U) | BrightBits);
++    OutReport[Zone + 8] = 0x80;
++    return;
++  }
++
++  if ((ZoneCfg->Mode == MYSTIC_MODE_RAINBOW_WAVE) || (ZoneCfg->Mode == MYSTIC_MODE_COLOR_CYCLE)) {
++    UseWave             = (BOOLEAN)((ZoneCfg->Mode == MYSTIC_MODE_RAINBOW_WAVE) && !IsAnalog12V);
++    OutReport[Zone + 0] = UseWave ? 0x1A : 0x19;
++    OutReport[Zone + 4] = (UINT8)((OutReport[Zone + 4] & 0x80U) | BrightBits | SpeedBits);
++    OutReport[Zone + 8] = IsAnalog12V ? 0x80 : 0x00;
++    return;
++  }
++
++  switch (ZoneCfg->Mode) {
++    case MYSTIC_MODE_BREATHING:
++      Effect = 0x02;
++      break;
++    case MYSTIC_MODE_FLASHING:
++      Effect = 0x03;
++      break;
++    case MYSTIC_MODE_DOUBLE_FLASHING:
++      Effect = 0x04;
++      break;
++    case MYSTIC_MODE_STATIC:
++    default:
++      Effect = 0x01;
++      break;
++  }
++
++  MysticResolveZoneRgb (ZoneCfg, &Red, &Green, &Blue);
++  OutReport[Zone + 0] = Effect;
++  OutReport[Zone + 1] = Red;
++  OutReport[Zone + 2] = Green;
++  OutReport[Zone + 3] = Blue;
++  OutReport[Zone + 4] = (UINT8)((OutReport[Zone + 4] & 0x80U) | BrightBits | SpeedBits);
++  OutReport[Zone + 8] = (UINT8)((OutReport[Zone + 8] & 0x01U) | 0x80U);
++}
++
++STATIC
++BOOLEAN
++MysticBuildReport52 (
++  IN  CONST MYSTIC_LIGHT_CFG  *Cfg,
++  IN  CONST UINT8             *CurReport OPTIONAL,
++  IN  BOOLEAN                 Persist,
++  OUT UINT8                   *OutReport
++  )
++{
++  UINTN  Idx;
++  UINT8  Zone;
++  UINT8  Bright;
++  UINT8  BrightBits;
++  UINT8  SpeedBits;
++
++  if ((Cfg == NULL) || (OutReport == NULL) ||
++      (Cfg->CtrlMode > MYSTIC_CTRL_MAX) ||
++      (Cfg->CtrlMode == MYSTIC_CTRL_PASSTHROUGH))
++  {
++    return FALSE;
++  }
++
++  if ((Cfg->CtrlMode == MYSTIC_CTRL_SYNC_ALL) &&
++      ((Cfg->Sync.Mode == MYSTIC_MODE_KEEP_OS) || (Cfg->Sync.Mode > MYSTIC_MODE_MAX)))
++  {
++    return FALSE;
++  }
++
++  CopyMem (OutReport, mFactoryReport52, MYSTIC_LIGHT_REPORT52_LEN);
++
++  if ((CurReport != NULL) && (CurReport[0] == 0x52)) {
++    if (CurReport[41] != 0) {
++      OutReport[41] = CurReport[41];
++    }
++
++    if (CurReport[52] != 0) {
++      OutReport[52] = CurReport[52];
++    }
++
++    if (CurReport[63] != 0) {
++      OutReport[63] = CurReport[63];
++    }
++  }
++
++  if ((Cfg->Jargb1Leds >= 1) && (Cfg->Jargb1Leds <= 240)) {
++    OutReport[41] = Cfg->Jargb1Leds;
++  }
++
++  if ((Cfg->Jargb2Leds >= 1) && (Cfg->Jargb2Leds <= 240)) {
++    OutReport[52] = Cfg->Jargb2Leds;
++  }
++
++  if (Cfg->CtrlMode == MYSTIC_CTRL_PER_HEADER) {
++    OutReport[74 + 0] = 0x00;
++    OutReport[74 + 8] = 0x00;
++    MysticApplyZone (OutReport, 1, &Cfg->Jrgb1, TRUE);
++    MysticApplyZone (OutReport, 134, &Cfg->Jrgb1, TRUE);
++    OutReport[134 + 8] = ((Cfg->Jrgb1.Mode == MYSTIC_MODE_RAINBOW_WAVE) ||
++                          (Cfg->Jrgb1.Mode == MYSTIC_MODE_COLOR_CYCLE)) ? 0x00 : 0x80;
++    MysticApplyZone (OutReport, 31, &Cfg->Jargb1, FALSE);
++    MysticApplyZone (OutReport, 42, &Cfg->Jargb2, FALSE);
++    OutReport[184] = Persist ? 0x01 : 0x00;
++    return TRUE;
++  }
++
++  Bright     = ((Cfg->Sync.Brightness == 0) || (Cfg->Sync.Brightness > 10)) ? 10 : Cfg->Sync.Brightness;
++  BrightBits = (UINT8)((Bright & 0x0FU) << 2);
++  SpeedBits  = (UINT8)(((Cfg->Sync.Speed <= 2) ? Cfg->Sync.Speed : 0U) & 0x03U);
++
++  if (Cfg->Sync.Mode == MYSTIC_MODE_RAINBOW_WAVE) {
++    for (Idx = 0; Idx < ARRAY_SIZE (mZoneOffsets); Idx++) {
++      Zone                = mZoneOffsets[Idx];
++      OutReport[Zone + 4] = (UINT8)((OutReport[Zone + 4] & 0x80U) | BrightBits | SpeedBits);
++    }
++
++    OutReport[184] = Persist ? 0x01 : 0x00;
++    return TRUE;
++  }
++
++  if (Cfg->Sync.Mode == MYSTIC_MODE_COLOR_CYCLE) {
++    for (Idx = 0; Idx < ARRAY_SIZE (mZoneOffsets); Idx++) {
++      Zone = mZoneOffsets[Idx];
++      if ((Zone == 53) || (Zone == 124)) {
++        OutReport[Zone + 4] = (UINT8)((OutReport[Zone + 4] & 0x80U) | BrightBits);
++        continue;
++      }
++
++      OutReport[Zone + 0] = 0x19;
++      OutReport[Zone + 4] = (UINT8)((OutReport[Zone + 4] & 0x80U) | BrightBits | SpeedBits);
++    }
++
++    OutReport[74 + 8] = 0x01;
++    OutReport[184]    = Persist ? 0x01 : 0x00;
++    return TRUE;
++  }
++
++  for (Idx = 0; Idx < ARRAY_SIZE (mZoneOffsets); Idx++) {
++    MysticApplyZone (OutReport, mZoneOffsets[Idx], &Cfg->Sync, FALSE);
++  }
++
++  OutReport[74 + 8] = 0x81;
++  OutReport[184]    = Persist ? 0x01 : 0x00;
++  return TRUE;
++}
++
++STATIC
++EFI_STATUS
++MysticExchangeCmd (
++  IN  EFI_USB_IO_PROTOCOL  *UsbIo,
++  IN  UINT8                EpOut,
++  IN  UINT8                EpIn,
++  IN  UINT8                Cmd,
++  IN  UINT8                EnableArg,
++  OUT UINT8                *RespBuf
++  )
++{
++  EFI_STATUS  Status;
++  UINT8       CmdBuf[MYSTIC_LIGHT_CMD_LEN];
++  UINTN       XferLen;
++  UINT32      UsbStatus;
++
++  ZeroMem (CmdBuf, sizeof (CmdBuf));
++  ZeroMem (RespBuf, MYSTIC_LIGHT_CMD_LEN);
++  CmdBuf[0] = 0x01;
++  CmdBuf[1] = Cmd;
++  if (Cmd == MYSTIC_CMD_SET_ENABLE) {
++    CmdBuf[6] = EnableArg;
++  }
++
++  XferLen   = MYSTIC_LIGHT_CMD_LEN;
++  UsbStatus = 0;
++  Status    = UsbIo->UsbSyncInterruptTransfer (UsbIo, EpOut, CmdBuf, &XferLen, 250, &UsbStatus);
++  if (EFI_ERROR (Status)) {
++    return Status;
++  }
++
++  XferLen   = MYSTIC_LIGHT_CMD_LEN;
++  UsbStatus = 0;
++  Status    = UsbIo->UsbSyncInterruptTransfer (UsbIo, EpIn, RespBuf, &XferLen, 250, &UsbStatus);
++  if (EFI_ERROR (Status)) {
++    return Status;
++  }
++
++  if ((XferLen < 7) || (RespBuf[0] != 0x01) || (RespBuf[1] != MYSTIC_ACK_MAGIC)) {
++    return EFI_PROTOCOL_ERROR;
++  }
++
++  return EFI_SUCCESS;
++}
++
++STATIC
++EFI_STATUS
++MysticTransferFeature52 (
++  IN     EFI_USB_IO_PROTOCOL  *UsbIo,
++  IN     UINT8                InterfaceNumber,
++  IN     BOOLEAN              IsWrite,
++  IN OUT UINT8                *ReportBuf
++  )
++{
++  EFI_USB_DEVICE_REQUEST  Req;
++  UINT32                  UsbStatus;
++
++  ZeroMem (&Req, sizeof (Req));
++  Req.RequestType = IsWrite ? 0x21 : 0xA1;
++  Req.Request     = IsWrite ? 0x09 : 0x01;
++  Req.Value       = 0x0352;
++  Req.Index       = InterfaceNumber;
++  Req.Length      = MYSTIC_LIGHT_REPORT52_LEN;
++
++  if (!IsWrite) {
++    ZeroMem (ReportBuf, MYSTIC_LIGHT_REPORT52_LEN);
++    ReportBuf[0] = 0x52;
++  }
++
++  UsbStatus = 0;
++  return UsbIo->UsbControlTransfer (
++                  UsbIo,
++                  &Req,
++                  IsWrite ? EfiUsbDataOut : EfiUsbDataIn,
++                  500,
++                  ReportBuf,
++                  MYSTIC_LIGHT_REPORT52_LEN,
++                  &UsbStatus
++                  );
++}
++
++STATIC
++BOOLEAN
++MysticApplyHardware (
++  IN CONST MYSTIC_LIGHT_CFG  *Cfg,
++  IN BOOLEAN                 Persist
++  )
++{
++  EFI_STATUS                    Status;
++  UINTN                         HandleCount;
++  EFI_HANDLE                    *HandleBuffer;
++  UINTN                         Index;
++  EFI_USB_IO_PROTOCOL           *UsbIo;
++  EFI_USB_DEVICE_DESCRIPTOR     DevDesc;
++  EFI_USB_INTERFACE_DESCRIPTOR  IfDesc;
++  EFI_USB_ENDPOINT_DESCRIPTOR   EpDesc;
++  UINT8                         EpIdx;
++  UINT8                         EpIn;
++  UINT8                         EpOut;
++  UINTN                         Attempt;
++  UINT8                         RespBuf[MYSTIC_LIGHT_CMD_LEN];
++  UINT8                         CurReport[MYSTIC_LIGHT_REPORT52_LEN];
++  UINT8                         TargetReport[MYSTIC_LIGHT_REPORT52_LEN];
++  BOOLEAN                       CurValid;
++  BOOLEAN                       Applied;
++
++  HandleCount  = 0;
++  HandleBuffer = NULL;
++  Applied      = FALSE;
++  Status       = gBS->LocateHandleBuffer (
++                        ByProtocol,
++                        &gEfiUsbIoProtocolGuid,
++                        NULL,
++                        &HandleCount,
++                        &HandleBuffer
++                        );
++  if (EFI_ERROR (Status) || (HandleBuffer == NULL)) {
++    return FALSE;
++  }
++
++  for (Index = 0; Index < HandleCount; Index++) {
++    Status = gBS->HandleProtocol (
++                    HandleBuffer[Index],
++                    &gEfiUsbIoProtocolGuid,
++                    (VOID **)&UsbIo
++                    );
++    if (EFI_ERROR (Status) || (UsbIo == NULL)) {
++      continue;
++    }
++
++    Status = UsbIo->UsbGetDeviceDescriptor (UsbIo, &DevDesc);
++    if (EFI_ERROR (Status) ||
++        (DevDesc.IdVendor != MYSTIC_LIGHT_VID) ||
++        (DevDesc.IdProduct != MYSTIC_LIGHT_PID))
++    {
++      continue;
++    }
++
++    ZeroMem (&IfDesc, sizeof (IfDesc));
++    Status = UsbIo->UsbGetInterfaceDescriptor (UsbIo, &IfDesc);
++    if (EFI_ERROR (Status)) {
++      IfDesc.InterfaceNumber = 0;
++      IfDesc.NumEndpoints    = 0;
++    }
++
++    EpIn  = 0x81;
++    EpOut = 0x02;
++    for (EpIdx = 0; EpIdx < IfDesc.NumEndpoints; EpIdx++) {
++      Status = UsbIo->UsbGetEndpointDescriptor (UsbIo, EpIdx, &EpDesc);
++      if (EFI_ERROR (Status) || ((EpDesc.Attributes & USB_ENDPOINT_TYPE_MASK) != USB_ENDPOINT_INTERRUPT)) {
++        continue;
++      }
++
++      if ((EpDesc.EndpointAddress & USB_ENDPOINT_DIR_IN) != 0) {
++        EpIn = EpDesc.EndpointAddress;
++      } else {
++        EpOut = EpDesc.EndpointAddress;
++      }
++    }
++
++    Status = EFI_DEVICE_ERROR;
++    for (Attempt = 0; Attempt < 3; Attempt++) {
++      Status = MysticExchangeCmd (UsbIo, EpOut, EpIn, MYSTIC_CMD_HANDSHAKE, 0, RespBuf);
++      if (!EFI_ERROR (Status)) {
++        break;
++      }
++
++      gBS->Stall (10000);
++    }
++
++    if (EFI_ERROR (Status)) {
++      continue;
++    }
++
++    Status = MysticExchangeCmd (UsbIo, EpOut, EpIn, MYSTIC_CMD_QUERY_ENABLE, 0, RespBuf);
++    if (EFI_ERROR (Status) || (RespBuf[6] != Cfg->Enable)) {
++      Status = MysticExchangeCmd (UsbIo, EpOut, EpIn, MYSTIC_CMD_SET_ENABLE, Cfg->Enable, RespBuf);
++      DEBUG ((DEBUG_INFO, "MysticLight: Master switch -> %u (%r)\n", (UINT32)Cfg->Enable, Status));
++    }
++
++    if (Cfg->Enable != 0) {
++      Status   = MysticTransferFeature52 (UsbIo, IfDesc.InterfaceNumber, FALSE, CurReport);
++      CurValid = (!EFI_ERROR (Status) && (CurReport[0] == 0x52));
++
++      if (MysticBuildReport52 (Cfg, CurValid ? CurReport : NULL, Persist, TargetReport)) {
++        if (!Persist || !CurValid ||
++            (CompareMem (CurReport, TargetReport, MYSTIC_LIGHT_REPORT52_LEN - 1) != 0))
++        {
++          Status = MysticTransferFeature52 (UsbIo, IfDesc.InterfaceNumber, TRUE, TargetReport);
++          DEBUG ((
++            DEBUG_INFO,
++            "MysticLight: Feature 0x52 (Ctrl=%u Mode=%u Persist=%u): %r\n",
++            (UINT32)Cfg->CtrlMode,
++            (UINT32)Cfg->Sync.Mode,
++            (UINT32)Persist,
++            Status
++            ));
++        }
++      }
++    }
++
++    Applied = TRUE;
++    break;
++  }
++
++  FreePool (HandleBuffer);
++  return Applied;
++}
++
++BOOLEAN
++EFIAPI
++MysticLightIsLiveCfrOption (
++  IN CONST CHAR8  *OptionName
++  )
++{
++  UINTN  Idx;
++
++  if (OptionName == NULL) {
++    return FALSE;
++  }
++
++  for (Idx = 0; Idx < ARRAY_SIZE (mMysticOptionSpecs); Idx++) {
++    if (AsciiStrCmp (OptionName, mMysticOptionSpecs[Idx].AsciiName) == 0) {
++      return TRUE;
++    }
++  }
++
++  return FALSE;
++}
++
++VOID
++EFIAPI
++MysticLightResetQuestions (
++  VOID
++  )
++{
++  mBindingCount   = 0;
++  mFormOpenLoaded = FALSE;
++  mPreviewDirty   = FALSE;
++}
++
++VOID
++EFIAPI
++MysticLightRegisterQuestion (
++  IN EFI_QUESTION_ID  QuestionId,
++  IN CONST CHAR8      *OptionName,
++  IN UINT32           DefaultValue
++  )
++{
++  UINTN  Idx;
++
++  if ((OptionName == NULL) || (mBindingCount >= ARRAY_SIZE (mBindings))) {
++    return;
++  }
++
++  for (Idx = 0; Idx < ARRAY_SIZE (mMysticOptionSpecs); Idx++) {
++    if (AsciiStrCmp (OptionName, mMysticOptionSpecs[Idx].AsciiName) == 0) {
++      mBindings[mBindingCount].QuestionId   = QuestionId;
++      mBindings[mBindingCount].FieldId      = mMysticOptionSpecs[Idx].FieldId;
++      mBindings[mBindingCount].DefaultValue = DefaultValue;
++      mBindingCount++;
++      return;
++    }
++  }
++}
++
++STATIC
++MYSTIC_QUESTION_BINDING *
++MysticFindBinding (
++  IN EFI_QUESTION_ID  QuestionId
++  )
++{
++  UINTN  Idx;
++
++  for (Idx = 0; Idx < mBindingCount; Idx++) {
++    if (mBindings[Idx].QuestionId == QuestionId) {
++      return &mBindings[Idx];
++    }
++  }
++
++  return NULL;
++}
++
++BOOLEAN
++EFIAPI
++MysticLightHandlesQuestion (
++  IN EFI_QUESTION_ID  QuestionId
++  )
++{
++  return (BOOLEAN)(MysticFindBinding (QuestionId) != NULL);
++}
++
++VOID
++EFIAPI
++MysticLightPreviewFormOpen (
++  VOID
++  )
++{
++  if (!mFormOpenLoaded) {
++    MysticLoadCfgFromNvram (&mPreviewCfg);
++    mFormOpenLoaded = TRUE;
++    mPreviewDirty   = FALSE;
++  }
++}
++
++VOID
++EFIAPI
++MysticLightPreviewUpdateQuestion (
++  IN EFI_QUESTION_ID  QuestionId,
++  IN UINT32           NewValue
++  )
++{
++  MYSTIC_QUESTION_BINDING  *Bind;
++
++  Bind = MysticFindBinding (QuestionId);
++  if (Bind == NULL) {
++    return;
++  }
++
++  if (!mFormOpenLoaded) {
++    MysticLoadCfgFromNvram (&mPreviewCfg);
++    mFormOpenLoaded = TRUE;
++  }
++
++  MysticSetCfgField (&mPreviewCfg, Bind->FieldId, NewValue);
++  mPreviewDirty   = TRUE;
++  mCommittedValid = FALSE;
++  MysticApplyHardware (&mPreviewCfg, FALSE);
++}
++
++VOID
++EFIAPI
++MysticLightPreviewResetQuestionDefault (
++  IN EFI_QUESTION_ID  QuestionId
++  )
++{
++  MYSTIC_QUESTION_BINDING  *Bind;
++
++  Bind = MysticFindBinding (QuestionId);
++  if (Bind == NULL) {
++    return;
++  }
++
++  if (!mFormOpenLoaded) {
++    MysticLoadCfgFromNvram (&mPreviewCfg);
++    mFormOpenLoaded = TRUE;
++  }
++
++  MysticSetCfgField (&mPreviewCfg, Bind->FieldId, Bind->DefaultValue);
++  mPreviewDirty   = TRUE;
++  mCommittedValid = FALSE;
++  MysticApplyHardware (&mPreviewCfg, FALSE);
++}
++
++VOID
++EFIAPI
++MysticLightPreviewFormClose (
++  VOID
++  )
++{
++  MYSTIC_LIGHT_CFG  SavedCfg;
++
++  if (mNvramFlashPending) {
++    MysticLightFlushPendingNvram ();
++  } else if (mPreviewDirty) {
++    MysticLoadCfgFromNvram (&SavedCfg);
++    MysticApplyHardware (&SavedCfg, FALSE);
++  }
++
++  mFormOpenLoaded = FALSE;
++  mPreviewDirty   = FALSE;
++}
++
++STATIC
++VOID
++EFIAPI
++MysticReadyToBootCallback (
++  IN EFI_EVENT  Event,
++  IN VOID       *Context
++  )
++{
++  MysticLightFlushPendingNvram ();
++}
++
++VOID
++EFIAPI
++MysticLightStageSavedNvram (
++  VOID
++  )
++{
++  MYSTIC_LIGHT_CFG  SavedCfg;
++
++  mNvramFlashPending = TRUE;
++  mCommittedValid    = FALSE;
++  MysticLoadCfgFromNvram (&SavedCfg);
++  MysticApplyHardware (&SavedCfg, FALSE);
++  CopyMem (&mPreviewCfg, &SavedCfg, sizeof (SavedCfg));
++  mPreviewDirty = FALSE;
++
++  if (mMysticReadyToBootEvent == NULL) {
++    gBS->CreateEventEx (
++           EVT_NOTIFY_SIGNAL,
++           TPL_CALLBACK,
++           MysticReadyToBootCallback,
++           NULL,
++           &gEfiEventReadyToBootGuid,
++           &mMysticReadyToBootEvent
++           );
++  }
++}
++
++VOID
++EFIAPI
++MysticLightFlushPendingNvram (
++  VOID
++  )
++{
++  if (!mNvramFlashPending) {
++    return;
++  }
++
++  mNvramFlashPending = FALSE;
++  MysticLightCommitSavedNvram (TRUE);
++}
++
++VOID
++EFIAPI
++MysticLightCommitSavedNvram (
++  IN BOOLEAN  ForceRecheck
++  )
++{
++  MYSTIC_LIGHT_CFG  SavedCfg;
++
++  mNvramFlashPending = FALSE;
++  MysticLoadCfgFromNvram (&SavedCfg);
++
++  if (!ForceRecheck &&
++      mCommittedValid &&
++      (CompareMem (&SavedCfg, &mLastCommittedCfg, sizeof (SavedCfg)) == 0))
++  {
++    return;
++  }
++
++  if (MysticApplyHardware (&SavedCfg, TRUE)) {
++    CopyMem (&mLastCommittedCfg, &SavedCfg, sizeof (SavedCfg));
++    mCommittedValid = TRUE;
++  }
++
++  CopyMem (&mPreviewCfg, &SavedCfg, sizeof (SavedCfg));
++  mPreviewDirty = FALSE;
++}
+diff --git a/UefiPayloadPkg/Library/MysticLightLib/MysticLightLib.inf b/UefiPayloadPkg/Library/MysticLightLib/MysticLightLib.inf
+new file mode 100644
+index 0000000000..243f00d98b
+--- /dev/null
++++ b/UefiPayloadPkg/Library/MysticLightLib/MysticLightLib.inf
+@@ -0,0 +1,36 @@
++## @file
++#  MSI Mystic Light USB HID RGB Controller (1462:7d98) library instance.
++#
++#  SPDX-License-Identifier: BSD-2-Clause-Patent
++##
++
++[Defines]
++  INF_VERSION                    = 0x00010005
++  BASE_NAME                      = MysticLightLib
++  FILE_GUID                      = 4D987D98-1462-4C70-9A52-7D98A1B0BB52
++  MODULE_TYPE                    = DXE_DRIVER
++  VERSION_STRING                 = 1.0
++  LIBRARY_CLASS                  = MysticLightLib|DXE_DRIVER UEFI_DRIVER UEFI_APPLICATION
++
++[Sources]
++  MysticLightLib.c
++
++[Packages]
++  MdePkg/MdePkg.dec
++  MdeModulePkg/MdeModulePkg.dec
++  UefiPayloadPkg/UefiPayloadPkg.dec
++
++[LibraryClasses]
++  BaseLib
++  BaseMemoryLib
++  DebugLib
++  MemoryAllocationLib
++  UefiBootServicesTableLib
++  UefiRuntimeServicesTableLib
++
++[Guids]
++  gEficorebootNvDataGuid
++  gEfiEventReadyToBootGuid
++
++[Protocols]
++  gEfiUsbIoProtocolGuid           ## CONSUMES
+diff --git a/UefiPayloadPkg/Library/PlatformBootManagerLib/MysticLight.c b/UefiPayloadPkg/Library/PlatformBootManagerLib/MysticLight.c
+new file mode 100644
+index 0000000000..7ffe0c95b0
+--- /dev/null
++++ b/UefiPayloadPkg/Library/PlatformBootManagerLib/MysticLight.c
+@@ -0,0 +1,49 @@
++/** @file
++  MSI Mystic Light USB HID RGB Controller (1462:7d98) POST & ReadyToBoot sync.
++
++  SPDX-License-Identifier: BSD-2-Clause-Patent
++**/
++
++#include "PlatformBootManager.h"
++#include <Library/MysticLightLib.h>
++
++STATIC BOOLEAN  mMysticLightEventArmed = FALSE;
++
++STATIC
++VOID
++EFIAPI
++MysticLightReadyToBootNotify (
++  IN EFI_EVENT  Event,
++  IN VOID       *Context
++  )
++{
++  MysticLightCommitSavedNvram (FALSE);
++}
++
++/**
++  Initialize onboard MSI Mystic Light RGB controller after USB enumeration and
++  re-verify on ReadyToBoot if settings were changed in BIOS Setup.
++**/
++VOID
++PlatformMysticLightInit (
++  VOID
++  )
++{
++  EFI_EVENT  ReadyToBootEvent;
++
++  MysticLightCommitSavedNvram (TRUE);
++
++  if (!mMysticLightEventArmed) {
++    if (!EFI_ERROR (
++           EfiCreateEventReadyToBootEx (
++             TPL_CALLBACK,
++             MysticLightReadyToBootNotify,
++             NULL,
++             &ReadyToBootEvent
++             )
++           ))
++    {
++      mMysticLightEventArmed = TRUE;
++    }
++  }
++}
+diff --git a/UefiPayloadPkg/Library/PlatformBootManagerLib/PlatformBootManager.c b/UefiPayloadPkg/Library/PlatformBootManagerLib/PlatformBootManager.c
+index 4117f4c214..f153214189 100644
+--- a/UefiPayloadPkg/Library/PlatformBootManagerLib/PlatformBootManager.c
++++ b/UefiPayloadPkg/Library/PlatformBootManagerLib/PlatformBootManager.c
+@@ -413,6 +413,41 @@ PlatformRegisterBootManagerEntryNotifyCallback (
+   }
+ }
+ 
++/**
++  Sync PcdPlatformBootTimeOut from the coreboot CFR "boot_timeout_sec" variable
++  so changes in BIOS Setup (and the fast 1-second default) take effect even
++  when SMMSTORE retains an older L"Timeout" variable across BIOS updates.
++**/
++STATIC
++VOID
++PlatformSyncBootTimeoutFromCfr (
++  VOID
++  )
++{
++  EFI_STATUS  Status;
++  UINT64      RawTimeout;
++  UINTN       DataSize;
++  UINT16      NewTimeout;
++
++  RawTimeout = 0;
++  DataSize   = sizeof (RawTimeout);
++  Status     = gRT->GetVariable (
++                      L"boot_timeout_sec",
++                      &gEficorebootNvDataGuid,
++                      NULL,
++                      &DataSize,
++                      &RawTimeout
++                      );
++  if (EFI_ERROR (Status) || (DataSize == 0) || (RawTimeout > 60)) {
++    return;
++  }
++
++  NewTimeout = (UINT16)RawTimeout;
++  if (PcdGet16 (PcdPlatformBootTimeOut) != NewTimeout) {
++    PcdSet16S (PcdPlatformBootTimeOut, NewTimeout);
++  }
++}
++
+ /**
+   Do the platform specific action before the console is connected.
+ 
+@@ -434,6 +469,8 @@ PlatformBootManagerBeforeConsole (
+   EFI_BOOT_MANAGER_LOAD_OPTION  BootOption;
+   BOOLEAN                       ConsoleInitialized;
+ 
++  PlatformSyncBootTimeoutFromCfr ();
++
+   //
+   // Register ENTER as CONTINUE key
+   //
+@@ -533,14 +570,18 @@ PlatformBootManagerAfterConsole (
+   //
+   if (BootSplashRequiresConnect ()) {
+     EfiBootManagerConnectAll ();
++    PlatformMysticLightInit ();
+     EfiBootManagerRefreshAllBootOption ();
+     BootSplashApply ();
+   } else {
+     BootSplashApply ();
+     EfiBootManagerConnectAll ();
++    PlatformMysticLightInit ();
+     EfiBootManagerRefreshAllBootOption ();
+   }
+ 
++  PlatformEnableGopWriteCombining ();
++
+   //
+   // Active BOOT_ON_FLASH_UPDATE mode means that at least one capsule has been
+   // discovered by a bootloader and passed for further processing into EDK which
+diff --git a/UefiPayloadPkg/Library/PlatformBootManagerLib/PlatformBootManager.h b/UefiPayloadPkg/Library/PlatformBootManagerLib/PlatformBootManager.h
+index 13c70065bc..5090f5a900 100644
+--- a/UefiPayloadPkg/Library/PlatformBootManagerLib/PlatformBootManager.h
++++ b/UefiPayloadPkg/Library/PlatformBootManagerLib/PlatformBootManager.h
+@@ -101,6 +101,15 @@ BootSplashApply (
+   VOID
+   );
+ 
++/**
++  Initialize onboard MSI Mystic Light USB HID RGB controller (1462:7d98)
++  from coreboot CFR settings after USB enumeration.
++**/
++VOID
++PlatformMysticLightInit (
++  VOID
++  );
++
+ /**
+   Use SystemTable Conout to stop video based Simple Text Out consoles from going
+   to the video device. Put up LogoFile on every video device that is a console.
+diff --git a/UefiPayloadPkg/Library/PlatformBootManagerLib/PlatformBootManagerLib.inf b/UefiPayloadPkg/Library/PlatformBootManagerLib/PlatformBootManagerLib.inf
+index d1a15df444..2dc8e384cb 100644
+--- a/UefiPayloadPkg/Library/PlatformBootManagerLib/PlatformBootManagerLib.inf
++++ b/UefiPayloadPkg/Library/PlatformBootManagerLib/PlatformBootManagerLib.inf
+@@ -27,11 +27,13 @@
+   PlatformBootManager.c
+   PlatformBootManager.h
+   BootSplash.c
++  MysticLight.c
+ 
+ [Packages]
+   MdePkg/MdePkg.dec
+   MdeModulePkg/MdeModulePkg.dec
+   UefiPayloadPkg/UefiPayloadPkg.dec
++  UefiCpuPkg/UefiCpuPkg.dec
+   ShellPkg/ShellPkg.dec
+   SecurityPkg/SecurityPkg.dec
+ 
+@@ -43,6 +45,7 @@
+   UefiBootManagerLib
+   BootLogoLib
+   BootSplashLib
++  MysticLightLib
+   PcdLib
+   DxeServicesLib
+   MemoryAllocationLib
+@@ -52,6 +55,7 @@
+   PlatformHookLib
+   CapsuleLib
+   HobLib
++  MtrrLib
+   TcgPhysicalPresenceLib
+   Tcg2PhysicalPresenceLib
+ 
+@@ -59,6 +63,7 @@
+   gEfiEndOfDxeEventGroupGuid
+   gUefiShellFileGuid
+   gUefiPayloadBootSplashGuid
++  gEficorebootNvDataGuid
+ 
+ [Protocols]
+   gEfiGenericMemTestProtocolGuid  ## CONSUMES
+@@ -71,6 +76,7 @@
+   gEfiSmmAccess2ProtocolGuid
+   gEfiSerialIoProtocolGuid
+   gEfiPciRootBridgeIoProtocolGuid
++  gEfiUsbIoProtocolGuid           ## CONSUMES
+ 
+ [Pcd]
+   gEfiMdePkgTokenSpaceGuid.PcdPlatformBootTimeOut
+diff --git a/UefiPayloadPkg/Library/PlatformBootManagerLib/PlatformConsole.c b/UefiPayloadPkg/Library/PlatformBootManagerLib/PlatformConsole.c
+index e92d12e991..3543b9bb06 100644
+--- a/UefiPayloadPkg/Library/PlatformBootManagerLib/PlatformConsole.c
++++ b/UefiPayloadPkg/Library/PlatformBootManagerLib/PlatformConsole.c
+@@ -9,6 +9,11 @@ SPDX-License-Identifier: BSD-2-Clause-Patent
+ #include "PlatformBootManager.h"
+ #include "PlatformConsole.h"
+ #include <Guid/SerialPortLibVendor.h>
++#include <Protocol/SerialIo.h>
++#include <Protocol/GraphicsOutput.h>
++#include <Library/MtrrLib.h>
++
++extern EFI_GUID  gEficorebootNvDataGuid;
+ 
+ #define PCI_DEVICE_PATH_NODE(Func, Dev) \
+   { \
+@@ -370,6 +375,172 @@ DetectAndPreparePlatformPciDevicePath (
+   @retval EFI_STATUS - Callback function failed.
+ 
+ **/
++STATIC
++BOOLEAN
++IsSerialConsoleActive (
++  IN EFI_SERIAL_IO_PROTOCOL  *SerialIo
++  )
++{
++  EFI_STATUS  Status;
++  UINT64      Mode;
++  UINTN       DataSize;
++  UINT32      Control;
++
++  //
++  // Optional coreboot CFR override variable "edk2_serial_console":
++  //   0 = Auto (enable only when JCOM1 serial peer/cable is active) [default]
++  //   1 = Always Enabled
++  //   2 = Disabled
++  //
++  Mode     = 0;
++  DataSize = sizeof (Mode);
++  Status   = gRT->GetVariable (
++                    L"edk2_serial_console",
++                    &gEficorebootNvDataGuid,
++                    NULL,
++                    &DataSize,
++                    &Mode
++                    );
++  if (!EFI_ERROR (Status) && (DataSize > 0)) {
++    if (Mode == 1) {
++      return TRUE;
++    }
++
++    if (Mode == 2) {
++      return FALSE;
++    }
++  }
++
++  if (SerialIo == NULL) {
++    return FALSE;
++  }
++
++  //
++  // Assert DTR + RTS and wait 1 ms for any connected RS-232 transceiver,
++  // null-modem cable, or RTS-CTS / DTR-DSR loopback to settle.
++  //
++  SerialIo->SetControl (
++              SerialIo,
++              EFI_SERIAL_DATA_TERMINAL_READY | EFI_SERIAL_REQUEST_TO_SEND
++              );
++  gBS->Stall (1000);
++
++  Control = 0;
++  Status  = SerialIo->GetControl (SerialIo, &Control);
++  if (EFI_ERROR (Status)) {
++    return FALSE;
++  }
++
++  //
++  // Active if RS-232 peer asserts CTS, DSR, or DCD, OR if any byte arrived in
++  // the 16550 RX FIFO (e.g. 3-wire TX/RX/GND terminal with a keypress).
++  //
++  if ((Control & (EFI_SERIAL_CLEAR_TO_SEND |
++                  EFI_SERIAL_DATA_SET_READY |
++                  EFI_SERIAL_CARRIER_DETECT)) != 0)
++  {
++    return TRUE;
++  }
++
++  if ((Control & EFI_SERIAL_INPUT_BUFFER_EMPTY) == 0) {
++    return TRUE;
++  }
++
++  return FALSE;
++}
++
++STATIC EFI_PHYSICAL_ADDRESS  mLastGopWcBase = 0;
++STATIC UINT64                mLastGopWcSize = 0;
++
++VOID
++EFIAPI
++PlatformEnableGopWriteCombining (
++  VOID
++  )
++{
++#if defined (MDE_CPU_IA32) || defined (MDE_CPU_X64)
++  EFI_STATUS                    Status;
++  UINTN                         HandleCount;
++  EFI_HANDLE                    *HandleBuffer;
++  UINTN                         Index;
++  EFI_GRAPHICS_OUTPUT_PROTOCOL  *Gop;
++  EFI_PHYSICAL_ADDRESS          FbBase;
++  UINT64                        FbSize;
++  UINT64                        WcSize;
++  EFI_PHYSICAL_ADDRESS          AlignedBase;
++  RETURN_STATUS                 MtrrStatus;
++
++  if (!IsMtrrSupported ()) {
++    return;
++  }
++
++  HandleCount  = 0;
++  HandleBuffer = NULL;
++  Status       = gBS->LocateHandleBuffer (
++                        ByProtocol,
++                        &gEfiGraphicsOutputProtocolGuid,
++                        NULL,
++                        &HandleCount,
++                        &HandleBuffer
++                        );
++  if (EFI_ERROR (Status) || (HandleBuffer == NULL)) {
++    return;
++  }
++
++  for (Index = 0; Index < HandleCount; Index++) {
++    Status = gBS->HandleProtocol (
++                    HandleBuffer[Index],
++                    &gEfiGraphicsOutputProtocolGuid,
++                    (VOID **)&Gop
++                    );
++    if (EFI_ERROR (Status) || (Gop == NULL) || (Gop->Mode == NULL)) {
++      continue;
++    }
++
++    FbBase = Gop->Mode->FrameBufferBase;
++    FbSize = (UINT64)Gop->Mode->FrameBufferSize;
++    if ((FbBase < 0x80000000ULL) || (FbSize == 0)) {
++      continue;
++    }
++
++    WcSize = 0x400000ULL;
++    while ((WcSize < FbSize) && (WcSize < 0x8000000ULL)) {
++      WcSize <<= 1;
++    }
++
++    AlignedBase = FbBase & ~(WcSize - 1);
++    if (((AlignedBase + WcSize) < (FbBase + FbSize)) && (WcSize < 0x8000000ULL)) {
++      WcSize     <<= 1;
++      AlignedBase  = FbBase & ~(WcSize - 1);
++    }
++
++    if ((AlignedBase < 0x80000000ULL) || ((AlignedBase + WcSize) < (FbBase + FbSize))) {
++      continue;
++    }
++
++    if ((AlignedBase == mLastGopWcBase) && (WcSize == mLastGopWcSize)) {
++      continue;
++    }
++
++    MtrrStatus = MtrrSetMemoryAttribute (AlignedBase, WcSize, CacheWriteCombining);
++    if (!RETURN_ERROR (MtrrStatus)) {
++      mLastGopWcBase = AlignedBase;
++      mLastGopWcSize = WcSize;
++    }
++
++    DEBUG ((
++      DEBUG_INFO,
++      "GOP FrameBuffer WC MTRR [0x%lx + 0x%lx]: %r\n",
++      (UINT64)AlignedBase,
++      WcSize,
++      MtrrStatus
++      ));
++  }
++
++  FreePool (HandleBuffer);
++#endif
++}
++
+ EFI_STATUS
+ EFIAPI
+ AddDevicePathForOneSerialIoInstance (
+@@ -386,12 +557,29 @@ AddDevicePathForOneSerialIoInstance (
+                       &gEfiDevicePathProtocolGuid,
+                       (VOID *)&DevicePath
+                       );
+-  DevicePath = AppendDevicePathNode (DevicePath, (EFI_DEVICE_PATH_PROTOCOL *)&gTerminalTypeDeviceNode);
++  if (EFI_ERROR (Status) || (DevicePath == NULL)) {
++    return Status;
++  }
+ 
+-  EfiBootManagerUpdateConsoleVariable (ConOut, DevicePath, NULL);
+-  EfiBootManagerUpdateConsoleVariable (ConIn, DevicePath, NULL);
+-  EfiBootManagerUpdateConsoleVariable (ErrOut, DevicePath, NULL);
+-  return Status;
++  DevicePath = AppendDevicePathNode (DevicePath, (EFI_DEVICE_PATH_PROTOCOL *)&gTerminalTypeDeviceNode);
++  if (DevicePath == NULL) {
++    return EFI_OUT_OF_RESOURCES;
++  }
++
++  if (IsSerialConsoleActive ((EFI_SERIAL_IO_PROTOCOL *)Instance)) {
++    DEBUG ((DEBUG_INFO, "JCOM1 Serial peer active -> enabling UEFI Serial Terminal\n"));
++    EfiBootManagerUpdateConsoleVariable (ConOut, DevicePath, NULL);
++    EfiBootManagerUpdateConsoleVariable (ConIn, DevicePath, NULL);
++    EfiBootManagerUpdateConsoleVariable (ErrOut, DevicePath, NULL);
++  } else {
++    DEBUG ((DEBUG_INFO, "JCOM1 Serial idle -> skipping UEFI Serial Terminal for fast UI\n"));
++    EfiBootManagerUpdateConsoleVariable (ConOut, NULL, DevicePath);
++    EfiBootManagerUpdateConsoleVariable (ConIn, NULL, DevicePath);
++    EfiBootManagerUpdateConsoleVariable (ErrOut, NULL, DevicePath);
++  }
++
++  FreePool (DevicePath);
++  return EFI_SUCCESS;
+ }
+ 
+ /**
+@@ -476,4 +664,5 @@ PlatformConsoleInit (
+   // Do platform specific PCI Device check and add them to ConOut, ConIn, ErrOut
+   //
+   DetectAndPreparePlatformPciDevicePaths (FALSE);
++  PlatformEnableGopWriteCombining ();
+ }
+diff --git a/UefiPayloadPkg/Library/PlatformBootManagerLib/PlatformConsole.h b/UefiPayloadPkg/Library/PlatformBootManagerLib/PlatformConsole.h
+index eaaf4e3ae9..4251559172 100644
+--- a/UefiPayloadPkg/Library/PlatformBootManagerLib/PlatformConsole.h
++++ b/UefiPayloadPkg/Library/PlatformBootManagerLib/PlatformConsole.h
+@@ -63,3 +63,9 @@ EFIAPI
+ PlatformConsoleInit (
+   VOID
+   );
++
++VOID
++EFIAPI
++PlatformEnableGopWriteCombining (
++  VOID
++  );
+diff --git a/UefiPayloadPkg/UefiPayloadPkg.dec b/UefiPayloadPkg/UefiPayloadPkg.dec
+index cd86780366..debeda1eb9 100644
+--- a/UefiPayloadPkg/UefiPayloadPkg.dec
++++ b/UefiPayloadPkg/UefiPayloadPkg.dec
+@@ -20,6 +20,7 @@
+ [LibraryClasses]
+   PayloadEntryHelperLib|Include/Library/PayloadEntryHelperLib.h
+   BootSplashLib|Include/Library/BootSplashLib.h
++  MysticLightLib|Include/Library/MysticLightLib.h
+   CbfsLib|Include/Library/CbfsLib.h
+   CbfsAssetLib|Include/Library/CbfsAssetLib.h
+ 
+diff --git a/UefiPayloadPkg/UefiPayloadPkg.dsc b/UefiPayloadPkg/UefiPayloadPkg.dsc
+index 7a028eb129..dd1b43bdcd 100644
+--- a/UefiPayloadPkg/UefiPayloadPkg.dsc
++++ b/UefiPayloadPkg/UefiPayloadPkg.dsc
+@@ -339,6 +339,7 @@
+   SafeIntLib|MdePkg/Library/BaseSafeIntLib/BaseSafeIntLib.inf
+   BmpSupportLib|MdeModulePkg/Library/BaseBmpSupportLib/BaseBmpSupportLib.inf
+   BootSplashLib|UefiPayloadPkg/Library/BootSplashLib/BootSplashLib.inf
++  MysticLightLib|UefiPayloadPkg/Library/MysticLightLib/MysticLightLib.inf
+   CbfsLib|UefiPayloadPkg/Library/CbfsLib/CbfsLib.inf
+   CbfsAssetLib|UefiPayloadPkg/Library/CbfsAssetLib/CbfsAssetLib.inf
+   DxeHobListLib|UefiPayloadPkg/Library/DxeHobListLib/DxeHobListLib.inf
+@@ -790,8 +791,8 @@
+   # LvglDisplayEngineDxe chrome overrides.
+   #
+   gLvglPkgTokenSpaceGuid.PcdLvglHelpPaneWidthPct|25
+-  gLvglPkgTokenSpaceGuid.PcdLvglAptioHeaderTitle|"Firmware Setup"
+-  gLvglPkgTokenSpaceGuid.PcdLvglAptioHeaderVendor|""
++  gLvglPkgTokenSpaceGuid.PcdLvglAptioHeaderTitle|"MSI MS-7D98 Coreboot UEFI Setup"
++  gLvglPkgTokenSpaceGuid.PcdLvglAptioHeaderVendor|"PRO B760-VC WIFI (DDR5)"
+   gLvglPkgTokenSpaceGuid.PcdLvglCenteredFrameEnabled|TRUE
+   gLvglPkgTokenSpaceGuid.PcdLvglCenteredFrameHeightPct|90
+   gLvglPkgTokenSpaceGuid.PcdLvglCenteredFrameAspectNum|16
+@@ -1296,6 +1297,10 @@
+   MdeModulePkg/Universal/HiiDatabaseDxe/HiiDatabaseDxe.inf
+   MdeModulePkg/Universal/SetupBrowserDxe/SetupBrowserDxe.inf
+ !if $(LVGL_ENABLE) == TRUE
++  MdeModulePkg/Universal/DisplayEngineDxe/DisplayEngineDxe.inf {
++    <BuildOptions>
++      GCC:*_*_*_CC_FLAGS = -DFALLBACK_DISPLAY_ENGINE_ONLY
++  }
+   LvglPkg/LvglDisplayEngineDxe/LvglDisplayEngineDxe.inf
+   LvglPkg/LvglSetupDxe/LvglSetupDxe.inf
+ !else
+@@ -1304,7 +1309,15 @@
+ !if $(VARIABLE_SUPPORT) == "EMU" || $(VARIABLE_SUPPORT) == "SMMSTORE" || $(VARIABLE_SUPPORT) == "SPI"
+   UefiPayloadPkg/UserAuthPkg/UserAuthenticationDxe/UserAuthenticationDxe.inf
+ !if $(BOOTSPLASH_IMAGE)
++!if $(LVGL_ENABLE) == TRUE
++  UefiPayloadPkg/BootSplashConfigDxe/BootSplashConfigDxe.inf {
++    <BuildOptions>
++      GCC:*_*_*_CC_FLAGS = -DLVGL_ENABLE_UI_CONFIG
++      *_*_*_VFRPP_FLAGS = -DLVGL_ENABLE_UI_CONFIG
++  }
++!else
+   UefiPayloadPkg/BootSplashConfigDxe/BootSplashConfigDxe.inf
++!endif
+   UefiPayloadPkg/CbfsPayloadAssetsDxe/CbfsPayloadAssetsDxe.inf {
+     <LibraryClasses>
+       NULL|MdeModulePkg/Library/LzmaCustomDecompressLib/LzmaCustomDecompressLib.inf
+diff --git a/UefiPayloadPkg/UefiPayloadPkg.fdf b/UefiPayloadPkg/UefiPayloadPkg.fdf
+index 9c6ad64fdb..a2f7fa65a2 100644
+--- a/UefiPayloadPkg/UefiPayloadPkg.fdf
++++ b/UefiPayloadPkg/UefiPayloadPkg.fdf
+@@ -342,6 +342,7 @@ INF UefiPayloadPkg/CbfsPayloadAssetsDxe/CbfsPayloadAssetsDxe.inf
+ !endif
+ !endif
+ !if $(LVGL_ENABLE) == TRUE
++INF MdeModulePkg/Universal/DisplayEngineDxe/DisplayEngineDxe.inf
+ INF LvglPkg/LvglDisplayEngineDxe/LvglDisplayEngineDxe.inf
+ INF LvglPkg/LvglSetupDxe/LvglSetupDxe.inf
+ !else

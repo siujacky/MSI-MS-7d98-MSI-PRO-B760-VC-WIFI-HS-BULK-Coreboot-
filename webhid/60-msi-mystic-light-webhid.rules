@@ -1,0 +1,7 @@
+# Allow non-root desktop users (Chromium/Chrome/Edge/Brave WebHID & OpenRGB)
+# to access the onboard MSI Mystic Light RGB USB HID controller (1462:7d98).
+# Install:
+#   sudo cp 60-msi-mystic-light-webhid.rules /etc/udev/rules.d/
+#   sudo udevadm control --reload-rules && sudo udevadm trigger
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="1462", ATTRS{idProduct}=="7d98", MODE="0660", TAG+="uaccess"
+SUBSYSTEM=="usb", ATTR{idVendor}=="1462", ATTR{idProduct}=="7d98", MODE="0660", TAG+="uaccess"

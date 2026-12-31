@@ -1,0 +1,310 @@
+diff --git a/payloads/external/edk2/Makefile b/payloads/external/edk2/Makefile
+index a6dd57d089..bc694813df 100644
+--- a/payloads/external/edk2/Makefile
++++ b/payloads/external/edk2/Makefile
+@@ -258,6 +258,8 @@ $(EDK2_PLATFORMS_PATH): $(WORKSPACE) $(obj)/config/EDK2_PLATFORMS_REPOSITORY $(o
+ $(EDK2_PATH): $(WORKSPACE) $(obj)/config/EDK2_REPOSITORY $(obj)/config/EDK2_TAG_OR_REV
+ 	echo ./git_obtain.bash $(CONFIG_EDK2_REPOSITORY) $(EDK2_PATH) $(CONFIG_EDK2_TAG_OR_REV)
+ 	./git_obtain.bash $(CONFIG_EDK2_REPOSITORY) $(EDK2_PATH) $(CONFIG_EDK2_TAG_OR_REV)
++	for p in $(CURDIR)/patches/*.patch; do [ -f "$$p" ] && echo "Applying EDK2 patch $$(basename "$$p")" && git -C $(EDK2_PATH) apply "$$p"; done
++	for p in $(CURDIR)/patches/lvgl/*.patch; do [ -f "$$p" ] && echo "Applying LvglPkg patch $$(basename "$$p")" && git -C $(EDK2_PATH)/LvglPkg apply "$$p"; done
+ 
+ logo: $(EDK2_PATH)
+ ifneq ($(CONFIG_EDK2_CBFS_ASSETS),y)
+diff --git a/src/arch/x86/include/arch/cbconfig.h b/src/arch/x86/include/arch/cbconfig.h
+index 3779646e9a..cd2cda2bef 100644
+--- a/src/arch/x86/include/arch/cbconfig.h
++++ b/src/arch/x86/include/arch/cbconfig.h
+@@ -10,6 +10,6 @@
+  * to have the same name across all architectures.
+  */
+ 
+-#define COREBOOT_TABLE_SIZE 0x8000
++#define COREBOOT_TABLE_SIZE 0x10000
+ 
+ #endif
+diff --git a/src/device/pci_device.c b/src/device/pci_device.c
+index cc3cd28eca..45973caca1 100644
+--- a/src/device/pci_device.c
++++ b/src/device/pci_device.c
+@@ -182,6 +182,11 @@ struct resource *pci_get_resource(struct device *dev, unsigned long index)
+ 			/* 64bit limit. */
+ 			resource->limit = 0xffffffffffffffffULL;
+ 			resource->flags |= IORESOURCE_PCI64;
++			if (CONFIG(MS7D98_BRIDGE_ONLY_ABOVE_4G) &&
++			    (resource->flags & IORESOURCE_PREFETCH) &&
++			    dev->upstream && dev->upstream->dev &&
++			    dev->upstream->dev->path.type == DEVICE_PATH_PCI)
++				resource->flags |= IORESOURCE_ABOVE_4G;
+ 		} else {
+ 			/* Invalid value. */
+ 			printk(BIOS_ERR, "Broken BAR with value %lx\n", attr);
+diff --git a/src/drivers/crb/tis.c b/src/drivers/crb/tis.c
+index 3577af14b9..2c4194e6df 100644
+--- a/src/drivers/crb/tis.c
++++ b/src/drivers/crb/tis.c
+@@ -52,7 +52,7 @@ tis_sendrecv_fn crb_tis_probe(enum tpm_family *family)
+ 
+ 	if (CONFIG(HAVE_INTEL_PTT)) {
+ 		if (!ptt_active()) {
+-			printk(BIOS_ERR, "%s: Intel PTT is not active.\n", __func__);
++			printk(BIOS_INFO, "%s: Intel PTT is not active.\n", __func__);
+ 			return NULL;
+ 		}
+ 		printk(BIOS_DEBUG, "%s: Intel PTT is active.\n", __func__);
+diff --git a/src/drivers/uart/uart8250io.c b/src/drivers/uart/uart8250io.c
+index 317012b8cc..60c326b73c 100644
+--- a/src/drivers/uart/uart8250io.c
++++ b/src/drivers/uart/uart8250io.c
+@@ -19,6 +19,49 @@
+ #define SINGLE_CHAR_TIMEOUT	(50 * 1000)
+ #define FIFO_TIMEOUT		(16 * SINGLE_CHAR_TIMEOUT)
+ 
++/* Optional mainboard override stored in 16550 Scratchpad Register (offset 7) */
++#define UART8250_SCR_MODE_AUTO		0x50
++#define UART8250_SCR_MODE_FORCE_ON	0x51
++#define UART8250_SCR_MODE_FORCE_OFF	0x52
++
++/* Per-stage cached TX state: 0 = unprobed, 1 = active peer, 2 = unplugged */
++static uint8_t uart_tx_state[4];
++
++static bool uart8250_peer_connected(unsigned int base_port)
++{
++	if (!base_port)
++		return false;
++
++	const uint8_t scr = inb(base_port + UART8250_SCR);
++	if (scr == UART8250_SCR_MODE_FORCE_ON)
++		return true;
++	if (scr == UART8250_SCR_MODE_FORCE_OFF)
++		return false;
++
++	const uint8_t msr = inb(base_port + UART8250_MSR);
++	if (msr == 0xff)
++		return false;
++	if (msr & (UART8250_MSR_CTS | UART8250_MSR_DSR | UART8250_MSR_DCD))
++		return true;
++
++	const uint8_t lsr = inb(base_port + UART8250_LSR);
++	if (lsr != 0xff && (lsr & UART8250_LSR_DR))
++		return true;
++
++	return false;
++}
++
++static bool uart8250_tx_active(unsigned int idx, unsigned int base_port)
++{
++	if (idx >= ARRAY_SIZE(uart_tx_state))
++		return uart8250_peer_connected(base_port);
++
++	if (uart_tx_state[idx] == 0)
++		uart_tx_state[idx] = uart8250_peer_connected(base_port) ? 1 : 2;
++
++	return uart_tx_state[idx] == 1;
++}
++
+ static int uart8250_can_tx_byte(unsigned int base_port)
+ {
+ 	return inb(base_port + UART8250_LSR) & UART8250_LSR_THRE;
+@@ -73,6 +116,10 @@ static void uart8250_init(unsigned int base_port, unsigned int divisor)
+ 
+ 	/* Set to 3 for 8N1 */
+ 	outb(CONFIG_TTYS0_LCS, base_port + UART8250_LCR);
++
++	/* Allow RS-232 transceiver slew (~64 us) after asserting DTR/RTS */
++	for (unsigned int i = 0; i < 64; i++)
++		(void)inb(base_port + UART8250_MSR);
+ }
+ 
+ static const unsigned int bases[] = { 0x3f8, 0x2f8, 0x3e8, 0x2e8 };
+@@ -86,6 +133,9 @@ uintptr_t uart_platform_base(unsigned int idx)
+ 
+ void uart_init(unsigned int idx)
+ {
++	if (idx < ARRAY_SIZE(uart_tx_state))
++		uart_tx_state[idx] = 0;
++
+ 	if (!CONFIG(DRIVERS_UART_8250IO_SKIP_INIT)) {
+ 		unsigned int div = uart_get_baudrate_divisor();
+ 		uart8250_init(uart_platform_base(idx), div);
+@@ -94,7 +144,10 @@ void uart_init(unsigned int idx)
+ 
+ void uart_tx_byte(unsigned int idx, unsigned char data)
+ {
+-	uart8250_tx_byte(uart_platform_base(idx), data);
++	unsigned int base = uart_platform_base(idx);
++	if (!uart8250_tx_active(idx, base))
++		return;
++	uart8250_tx_byte(base, data);
+ }
+ 
+ unsigned char uart_rx_byte(unsigned int idx)
+@@ -104,7 +157,10 @@ unsigned char uart_rx_byte(unsigned int idx)
+ 
+ void uart_tx_flush(unsigned int idx)
+ {
+-	uart8250_tx_flush(uart_platform_base(idx));
++	unsigned int base = uart_platform_base(idx);
++	if (!uart8250_tx_active(idx, base))
++		return;
++	uart8250_tx_flush(base);
+ }
+ 
+ enum cb_err fill_lb_serial(struct lb_serial *serial)
+diff --git a/src/soc/intel/alderlake/cpu.c b/src/soc/intel/alderlake/cpu.c
+index a9c4d0ba84..8c5dedfc9c 100644
+--- a/src/soc/intel/alderlake/cpu.c
++++ b/src/soc/intel/alderlake/cpu.c
+@@ -138,8 +138,11 @@ void soc_core_init(struct device *cpu)
+ 	if (conf->enable_energy_perf_pref)
+ 		if (check_energy_perf_cap())
+ 			set_energy_perf_pref(conf->energy_perf_pref_value);
+-	/* Enable Turbo */
+-	enable_turbo();
++	/* Enable or disable Turbo per CFR setup option (default: enabled) */
++	if (get_uint_option("turbo_mode", 1))
++		enable_turbo();
++	else
++		disable_turbo();
+ 
+ 	if (get_uint_option("intel_tme", CONFIG(INTEL_TME)) && is_tme_supported())
+ 		set_tme_core_activate();
+diff --git a/src/soc/intel/alderlake/fsp_params.c b/src/soc/intel/alderlake/fsp_params.c
+index d95d84ca38..ca3196e211 100644
+--- a/src/soc/intel/alderlake/fsp_params.c
++++ b/src/soc/intel/alderlake/fsp_params.c
+@@ -1413,8 +1413,14 @@ static void wait_for_panel_power_cycle_done(const struct soc_intel_alderlake_con
+ 	if (!CONFIG(RUN_FSP_GOP))
+ 		return;
+ 
++	if (pci_s_read_config16(SA_DEV_IGD, PCI_VENDOR_ID) == 0xffff)
++		return;
++
+ 	bar0 = pci_s_read_config32(SA_DEV_IGD, PCI_BASE_ADDRESS_0);
+-	mmio = (void *)(bar0 & ~PCI_BASE_ADDRESS_MEM_ATTR_MASK);
++	if (bar0 == 0xffffffff || bar0 == 0)
++		return;
++
++	mmio = (void *)(uintptr_t)(bar0 & ~PCI_BASE_ADDRESS_MEM_ATTR_MASK);
+ 	if (!mmio)
+ 		return;
+ 
+diff --git a/src/soc/intel/alderlake/gpio_pch_s.c b/src/soc/intel/alderlake/gpio_pch_s.c
+index d49daeb564..73b54d8af9 100644
+--- a/src/soc/intel/alderlake/gpio_pch_s.c
++++ b/src/soc/intel/alderlake/gpio_pch_s.c
+@@ -12,6 +12,7 @@
+  */
+ 
+ static const struct reset_mapping rst_map_gpp[] = {
++	{ .logical = PAD_RESET(PWROK), .chipset = 0U << 30 },
+ 	{ .logical = PAD_RESET(RSMRST), .chipset = 0U << 30 },
+ 	{ .logical = PAD_RESET(DEEP), .chipset = 1U << 30 },
+ 	{ .logical = PAD_RESET(PLTRST), .chipset = 2U << 30 },
+diff --git a/src/soc/intel/common/block/cpu/cpulib.c b/src/soc/intel/common/block/cpu/cpulib.c
+index c077fb8441..43dc9166a0 100644
+--- a/src/soc/intel/common/block/cpu/cpulib.c
++++ b/src/soc/intel/common/block/cpu/cpulib.c
+@@ -309,8 +309,8 @@ void configure_tcc_thermal_target(void)
+ 	msr = rdmsr(MSR_PLATFORM_INFO);
+ 	if ((msr.lo & BIT(30))) {
+ 		msr = rdmsr(MSR_TEMPERATURE_TARGET);
+-		msr.lo &= ~(0xf << 24);
+-		msr.lo |= (conf->tcc_offset & 0xf) << 24;
++		msr.lo &= ~(0x3f << 24);
++		msr.lo |= (conf->tcc_offset & 0x3f) << 24;
+ 		wrmsr(MSR_TEMPERATURE_TARGET, msr);
+ 	}
+ 
+diff --git a/src/soc/intel/common/block/power_limit/power_limit.c b/src/soc/intel/common/block/power_limit/power_limit.c
+index 4ede773ee6..02fe51e8eb 100644
+--- a/src/soc/intel/common/block/power_limit/power_limit.c
++++ b/src/soc/intel/common/block/power_limit/power_limit.c
+@@ -135,7 +135,9 @@ void set_power_limits(u8 power_limit_1_time,
+ 
+ 	/* Set long term power limit to TDP */
+ 	limit.lo = 0;
+-	const unsigned int tdp_pl1_override = get_uint_option("tdp_pl1_override", conf->tdp_pl1_override);
++	unsigned int tdp_pl1_override = get_uint_option("tdp_pl1_override", conf->tdp_pl1_override);
++	if (!tdp_pl1_override)
++		tdp_pl1_override = conf->tdp_pl1_override;
+ 	tdp_pl1 = tdp_pl1_override ? (tdp_pl1_override * power_unit) : tdp;
+ 	/* Validate against hardware limits */
+ 	if (min_power > 0 && tdp_pl1 < min_power) {
+@@ -160,7 +162,9 @@ void set_power_limits(u8 power_limit_1_time,
+ 
+ 	/* Set short term power limit to 1.25 * TDP if no config given */
+ 	limit.hi = 0;
+-	const unsigned int tdp_pl2_override = get_uint_option("tdp_pl2_override", conf->tdp_pl2_override);
++	unsigned int tdp_pl2_override = get_uint_option("tdp_pl2_override", conf->tdp_pl2_override);
++	if (!tdp_pl2_override)
++		tdp_pl2_override = conf->tdp_pl2_override;
+ 	tdp_pl2 = tdp_pl2_override ? (tdp_pl2_override * power_unit) : ((tdp * 125) / 100);
+ 	/* Ensure PL2 isn't less than PL1 */
+ 	if (tdp_pl2 < tdp_pl1)
+diff --git a/src/soc/intel/common/pch/lockdown/lockdown.c b/src/soc/intel/common/pch/lockdown/lockdown.c
+index ff7ca959fc..7851eb3f2c 100644
+--- a/src/soc/intel/common/pch/lockdown/lockdown.c
++++ b/src/soc/intel/common/pch/lockdown/lockdown.c
+@@ -14,6 +14,11 @@
+ #include <soc/pcr_ids.h>
+ #include <soc/soc_chip.h>
+ 
++static bool spi_bios_lock_enabled(void)
++{
++	return enable_smm_bios_protection() || get_uint_option("spi_bios_lock", 0);
++}
++
+ /*
+  * This function will get lockdown config specific to soc.
+  *
+@@ -71,22 +76,22 @@ static void fast_spi_lockdown_cfg(int chipset_lockdown)
+ 	/* Clear any outstanding status bits like AEL, FCERR, FDONE, SAF etc. */
+ 	fast_spi_clear_outstanding_status();
+ 
+-	/* Lock FAST_SPIBAR */
+-	fast_spi_lock_bar();
++	/* Lock FAST_SPIBAR only when BIOS write protection is requested */
++	if (spi_bios_lock_enabled())
++		fast_spi_lock_bar();
+ 
+ 	/* Set Vendor Component Lock (VCL) */
+ 	fast_spi_vscc0_lock();
+ 
+ 	/* Set BIOS Interface Lock, BIOS Lock */
+-	if (chipset_lockdown == CHIPSET_LOCKDOWN_COREBOOT) {
++	if (chipset_lockdown == CHIPSET_LOCKDOWN_COREBOOT &&
++	    spi_bios_lock_enabled()) {
+ 		/* BIOS Interface Lock */
+ 		fast_spi_set_bios_interface_lock_down();
+ 
+ 		/* Only allow writes in SMM */
+-		if (enable_smm_bios_protection()) {
+-			fast_spi_set_eiss();
+-			fast_spi_enable_wp();
+-		}
++		fast_spi_set_eiss();
++		fast_spi_enable_wp();
+ 
+ 		/* BIOS Lock */
+ 		fast_spi_set_lock_enable();
+@@ -99,15 +104,14 @@ static void fast_spi_lockdown_cfg(int chipset_lockdown)
+ static void lpc_lockdown_config(int chipset_lockdown)
+ {
+ 	/* Set BIOS Interface Lock, BIOS Lock */
+-	if (chipset_lockdown == CHIPSET_LOCKDOWN_COREBOOT) {
++	if (chipset_lockdown == CHIPSET_LOCKDOWN_COREBOOT &&
++	    spi_bios_lock_enabled()) {
+ 		/* BIOS Interface Lock */
+ 		lpc_set_bios_interface_lock_down();
+ 
+ 		/* Only allow writes in SMM */
+-		if (enable_smm_bios_protection()) {
+-			lpc_set_eiss();
+-			lpc_enable_wp();
+-		}
++		lpc_set_eiss();
++		lpc_enable_wp();
+ 
+ 		/* BIOS Lock */
+ 		lpc_set_lock_enable();

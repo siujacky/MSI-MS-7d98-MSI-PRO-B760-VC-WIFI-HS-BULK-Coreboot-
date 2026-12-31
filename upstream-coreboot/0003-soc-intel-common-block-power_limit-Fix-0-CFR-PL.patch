@@ -1,0 +1,55 @@
+From 5bea7092b98028b70812b759f480875c42395e98 Mon Sep 17 00:00:00 2001
+From: Jacky Siu <siujacky@gmail.com>
+Date: Wed, 30 Dec 2026 23:13:56 -0800
+Subject: [PATCH] soc/intel/common/block/power_limit: Fix 0 CFR PL
+
+Mainboards using CFR expose tdp_pl1_override and tdp_pl2_override with
+a default value of 0 to represent "Auto / SoC default". Once the UEFI
+payload seeds default CFR variables into SMMSTORE, get_uint_option()
+returns 0 instead of the fallback conf->tdp_pl2_override argument. On
+65 W Raptor Lake desktop CPUs whose SKU PL2 is 219 W, set_power_limits()
+then drops PL2 to 1.25 * TDP (81 W).
+
+Treat a 0 option value as "use conf->tdp_pl{1,2}_override" so seeded
+CFR defaults preserve the SoC/devicetree power limits.
+
+TEST=Boot MSI PRO B760-VC WIFI (MS-7D98) with i7-14700KF and verify
+MSR_PKG_POWER_LIMIT reports PL1 = 65 W and PL2 = 219 W in Linux RAPL.
+
+Change-Id: I7f46a4461a49e486dbe44d03c31f3a78b990c1fa
+Signed-off-by: Jacky Siu <siujacky@gmail.com>
+---
+ src/soc/intel/common/block/power_limit/power_limit.c | 10 ++++++++--
+ 1 file changed, 8 insertions(+), 2 deletions(-)
+
+diff --git a/src/soc/intel/common/block/power_limit/power_limit.c b/src/soc/intel/common/block/power_limit/power_limit.c
+index 4ede773ee6..033f3aa74e 100644
+--- a/src/soc/intel/common/block/power_limit/power_limit.c
++++ b/src/soc/intel/common/block/power_limit/power_limit.c
+@@ -135,7 +135,10 @@ void set_power_limits(u8 power_limit_1_time,
+ 
+ 	/* Set long term power limit to TDP */
+ 	limit.lo = 0;
+-	const unsigned int tdp_pl1_override = get_uint_option("tdp_pl1_override", conf->tdp_pl1_override);
++	unsigned int tdp_pl1_override = get_uint_option("tdp_pl1_override", conf->tdp_pl1_override);
++
++	if (!tdp_pl1_override)
++		tdp_pl1_override = conf->tdp_pl1_override;
+ 	tdp_pl1 = tdp_pl1_override ? (tdp_pl1_override * power_unit) : tdp;
+ 	/* Validate against hardware limits */
+ 	if (min_power > 0 && tdp_pl1 < min_power) {
+@@ -160,7 +163,10 @@ void set_power_limits(u8 power_limit_1_time,
+ 
+ 	/* Set short term power limit to 1.25 * TDP if no config given */
+ 	limit.hi = 0;
+-	const unsigned int tdp_pl2_override = get_uint_option("tdp_pl2_override", conf->tdp_pl2_override);
++	unsigned int tdp_pl2_override = get_uint_option("tdp_pl2_override", conf->tdp_pl2_override);
++
++	if (!tdp_pl2_override)
++		tdp_pl2_override = conf->tdp_pl2_override;
+ 	tdp_pl2 = tdp_pl2_override ? (tdp_pl2_override * power_unit) : ((tdp * 125) / 100);
+ 	/* Ensure PL2 isn't less than PL1 */
+ 	if (tdp_pl2 < tdp_pl1)
+-- 
+2.56.1
+
