@@ -92,7 +92,7 @@ For subsequent updates from inside Linux (preserving trained DDR5 `RW_MRC_CACHE`
 sudo ./tools/ms7d98_mflash_and_erase.sh flash ms7d98_spliced_to_flash.rom
 ```
 
-See [`docs/FLASHING_AND_RECOVERY.md`](docs/FLASHING_AND_RECOVERY.md) for complete 1.8 V T48 wiring, 4-LED POST diagnostics, and recovery procedures.
+See [`docs/FLASHING_AND_RECOVERY.md`](docs/FLASHING_AND_RECOVERY.md) for complete 1.8 V T48 `JTPM1` wiring, Winbond `W25Q256JW` / Macronix `MX25U25635F` auto-detection, 4-LED POST diagnostics, and recovery procedures, or paste [`docs/AI_T48_FLASHING_PROMPT.md`](docs/AI_T48_FLASHING_PROMPT.md) directly into an AI coding agent to run the T48 flash workflow safely.
 
 ---
 
