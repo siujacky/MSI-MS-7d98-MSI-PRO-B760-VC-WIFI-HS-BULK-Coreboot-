@@ -337,11 +337,29 @@ index f284146b9e..82106e5462 100644
  	bool s3resume = acpi_is_wakeup_s3();
  	tpm_setup(s3resume);
  }
+diff --git a/src/drivers/uart/Kconfig b/src/drivers/uart/Kconfig
+index f323d14be4..f5a07b877a 100644
+--- a/src/drivers/uart/Kconfig
++++ b/src/drivers/uart/Kconfig
+@@ -17,6 +17,13 @@ config DRIVERS_UART_8250IO_SKIP_INIT
+ 	def_bool n
+ 	depends on DRIVERS_UART_8250IO
+ 
++config DRIVERS_UART_8250IO_AUTO_DETECT_PEER
++	def_bool n
++	depends on DRIVERS_UART_8250IO
++	help
++	  Skip UART TX polling when no RS-232 transceiver/peer is detected on
++	  MSR (CTS/DSR/DCD) or LSR (DR), unless overridden via SCR = 0x51.
++
+ # Select this for mainboard without SuperIO serial port.
+ config NO_UART_ON_SUPERIO
+ 	def_bool n
 diff --git a/src/drivers/uart/uart8250io.c b/src/drivers/uart/uart8250io.c
-index 317012b8cc..60c326b73c 100644
+index 317012b8cc..4096e97bf0 100644
 --- a/src/drivers/uart/uart8250io.c
 +++ b/src/drivers/uart/uart8250io.c
-@@ -19,6 +19,49 @@
+@@ -19,6 +19,52 @@
  #define SINGLE_CHAR_TIMEOUT	(50 * 1000)
  #define FIFO_TIMEOUT		(16 * SINGLE_CHAR_TIMEOUT)
  
@@ -357,6 +375,9 @@ index 317012b8cc..60c326b73c 100644
 +{
 +	if (!base_port)
 +		return false;
++
++	if (!CONFIG(DRIVERS_UART_8250IO_AUTO_DETECT_PEER))
++		return true;
 +
 +	const uint8_t scr = inb(base_port + UART8250_SCR);
 +	if (scr == UART8250_SCR_MODE_FORCE_ON)
@@ -391,7 +412,7 @@ index 317012b8cc..60c326b73c 100644
  static int uart8250_can_tx_byte(unsigned int base_port)
  {
  	return inb(base_port + UART8250_LSR) & UART8250_LSR_THRE;
-@@ -73,6 +116,10 @@ static void uart8250_init(unsigned int base_port, unsigned int divisor)
+@@ -73,6 +119,10 @@ static void uart8250_init(unsigned int base_port, unsigned int divisor)
  
  	/* Set to 3 for 8N1 */
  	outb(CONFIG_TTYS0_LCS, base_port + UART8250_LCR);
@@ -402,7 +423,7 @@ index 317012b8cc..60c326b73c 100644
  }
  
  static const unsigned int bases[] = { 0x3f8, 0x2f8, 0x3e8, 0x2e8 };
-@@ -86,6 +133,9 @@ uintptr_t uart_platform_base(unsigned int idx)
+@@ -86,6 +136,9 @@ uintptr_t uart_platform_base(unsigned int idx)
  
  void uart_init(unsigned int idx)
  {
@@ -412,7 +433,7 @@ index 317012b8cc..60c326b73c 100644
  	if (!CONFIG(DRIVERS_UART_8250IO_SKIP_INIT)) {
  		unsigned int div = uart_get_baudrate_divisor();
  		uart8250_init(uart_platform_base(idx), div);
-@@ -94,7 +144,10 @@ void uart_init(unsigned int idx)
+@@ -94,7 +147,10 @@ void uart_init(unsigned int idx)
  
  void uart_tx_byte(unsigned int idx, unsigned char data)
  {
@@ -424,7 +445,7 @@ index 317012b8cc..60c326b73c 100644
  }
  
  unsigned char uart_rx_byte(unsigned int idx)
-@@ -104,7 +157,10 @@ unsigned char uart_rx_byte(unsigned int idx)
+@@ -104,7 +160,10 @@ unsigned char uart_rx_byte(unsigned int idx)
  
  void uart_tx_flush(unsigned int idx)
  {
@@ -675,6 +696,34 @@ index 108ab5246b..4152f5da70 100644
  	printk(BIOS_DEBUG, "%d DIMMs found\n", mem_info->dimm_cnt);
  }
  
+diff --git a/src/soc/intel/alderlake/vr_config.c b/src/soc/intel/alderlake/vr_config.c
+index e1043a6d17..b8380d76be 100644
+--- a/src/soc/intel/alderlake/vr_config.c
++++ b/src/soc/intel/alderlake/vr_config.c
+@@ -188,8 +188,8 @@ static const struct vr_lookup vr_config_ll[] = {
+ 	{ PCI_DID_INTEL_RPL_S_ID_4,   35, VR_CFG_ALL_DOMAINS_LOADLINE(1.7, 4.0) },
+ 	{ PCI_DID_INTEL_RPL_S_ID_5,   65, VR_CFG_ALL_DOMAINS_LOADLINE(1.1, 4.0) },
+ 	{ PCI_DID_INTEL_RPL_S_ID_5,   35, VR_CFG_ALL_DOMAINS_LOADLINE(1.7, 4.0) },
+-	{ PCI_DID_INTEL_RPL_S_ID_6,  125, VR_CFG_ALL_DOMAINS_LOADLINE(1.7, 4.0) },
+-	{ PCI_DID_INTEL_RPL_S_ID_6,   65, VR_CFG_ALL_DOMAINS_LOADLINE(1.7, 4.0) },
++	{ PCI_DID_INTEL_RPL_S_ID_6,  125, VR_CFG_ALL_DOMAINS_LOADLINE(1.1, 4.0) },
++	{ PCI_DID_INTEL_RPL_S_ID_6,   65, VR_CFG_ALL_DOMAINS_LOADLINE(1.1, 4.0) },
+ 	{ PCI_DID_INTEL_RPL_S_ID_6,   35, VR_CFG_ALL_DOMAINS_LOADLINE(1.7, 4.0) },
+ 	{ PCI_DID_INTEL_BTL_S_ID_1,   65, VR_CFG_ALL_DOMAINS_LOADLINE(1.1, 4.0) },
+ 	{ PCI_DID_INTEL_BTL_S_ID_1,   45, VR_CFG_ALL_DOMAINS_LOADLINE(1.7, 4.0) },
+@@ -479,9 +479,9 @@ static const struct vr_lookup vr_config_tdc_currentlimit[] = {
+ 	{ PCI_DID_INTEL_RPL_S_ID_4,   35, VR_CFG_ALL_DOMAINS_TDC_CURRENT(51, 22) },
+ 	{ PCI_DID_INTEL_RPL_S_ID_5,   65, VR_CFG_ALL_DOMAINS_TDC_CURRENT(69, 22) },
+ 	{ PCI_DID_INTEL_RPL_S_ID_5,   35, VR_CFG_ALL_DOMAINS_TDC_CURRENT(44, 22) },
+-	{ PCI_DID_INTEL_RPL_S_ID_6,  125, VR_CFG_ALL_DOMAINS_TDC_CURRENT(96, 22) },
+-	{ PCI_DID_INTEL_RPL_S_ID_6,   65, VR_CFG_ALL_DOMAINS_TDC_CURRENT(66, 22) },
+-	{ PCI_DID_INTEL_RPL_S_ID_6,   35, VR_CFG_ALL_DOMAINS_TDC_CURRENT(44, 20) },
++	{ PCI_DID_INTEL_RPL_S_ID_6,  125, VR_CFG_ALL_DOMAINS_TDC_CURRENT(140, 22) },
++	{ PCI_DID_INTEL_RPL_S_ID_6,   65, VR_CFG_ALL_DOMAINS_TDC_CURRENT(94, 22) },
++	{ PCI_DID_INTEL_RPL_S_ID_6,   35, VR_CFG_ALL_DOMAINS_TDC_CURRENT(57, 22) },
+ 	{ PCI_DID_INTEL_BTL_S_ID_1,   65, VR_CFG_ALL_DOMAINS_TDC_CURRENT(94, 22) },
+ 	{ PCI_DID_INTEL_BTL_S_ID_1,   45, VR_CFG_ALL_DOMAINS_TDC_CURRENT(58, 22) },
+ 	{ PCI_DID_INTEL_BTL_S_ID_2,   65, VR_CFG_ALL_DOMAINS_TDC_CURRENT(78, 22) },
 diff --git a/src/soc/intel/common/block/cpu/cpulib.c b/src/soc/intel/common/block/cpu/cpulib.c
 index c077fb8441..43dc9166a0 100644
 --- a/src/soc/intel/common/block/cpu/cpulib.c
@@ -716,6 +765,60 @@ index 4ede773ee6..02fe51e8eb 100644
  	tdp_pl2 = tdp_pl2_override ? (tdp_pl2_override * power_unit) : ((tdp * 125) / 100);
  	/* Ensure PL2 isn't less than PL1 */
  	if (tdp_pl2 < tdp_pl1)
+diff --git a/src/soc/intel/common/block/smbus/Kconfig b/src/soc/intel/common/block/smbus/Kconfig
+index 31bef05f71..14f2276e4a 100644
+--- a/src/soc/intel/common/block/smbus/Kconfig
++++ b/src/soc/intel/common/block/smbus/Kconfig
+@@ -19,3 +19,12 @@ config SOC_INTEL_COMMON_BLOCK_TCO_ENABLE_THROUGH_SMBUS
+ 	depends on SOC_INTEL_COMMON_BLOCK_TCO
+ 	help
+ 	  Select this config to enable TCO BAR through SMBUS
++
++config SOC_INTEL_COMMON_BLOCK_TCO_WATCHDOG_DEFAULT_ON
++	bool
++	default n
++	depends on SOC_INTEL_COMMON_BLOCK_TCO
++	help
++	  Leave TCO1_LOCK cleared by default when the runtime tco_watchdog
++	  option is enabled so OS drivers (e.g. Linux iTCO_wdt) can arm the
++	  PCH TCO hardware watchdog timer.
+diff --git a/src/soc/intel/common/block/smbus/tco.c b/src/soc/intel/common/block/smbus/tco.c
+index fa462e0921..df8890c392 100644
+--- a/src/soc/intel/common/block/smbus/tco.c
++++ b/src/soc/intel/common/block/smbus/tco.c
+@@ -10,6 +10,7 @@
+ #include <intelblocks/pcr.h>
+ #include <intelblocks/pmclib.h>
+ #include <intelblocks/tco.h>
++#include <option.h>
+ #include <soc/iomap.h>
+ #include <soc/pci_devs.h>
+ #include <soc/pcr_ids.h>
+@@ -57,6 +58,11 @@ void tco_lockdown(void)
+ 	/* TCO base address lockdown */
+ 	pci_or_config32(dev, TCOCTL, TCO_BASE_LOCK);
+ 
++	/* Leave TCO1_TMR_HLT writable for OS iTCO_wdt when tco_watchdog is enabled */
++	if (get_uint_option("tco_watchdog",
++			    CONFIG(SOC_INTEL_COMMON_BLOCK_TCO_WATCHDOG_DEFAULT_ON)))
++		return;
++
+ 	/* TCO Lock down */
+ 	tcocnt = tco_read_reg(TCO1_CNT);
+ 	tcocnt |= TCO1_LOCK;
+diff --git a/src/soc/intel/common/feature/globalreset/global_reset_cse_pmc.c b/src/soc/intel/common/feature/globalreset/global_reset_cse_pmc.c
+index 29047227ac..077ab04902 100644
+--- a/src/soc/intel/common/feature/globalreset/global_reset_cse_pmc.c
++++ b/src/soc/intel/common/feature/globalreset/global_reset_cse_pmc.c
+@@ -12,6 +12,8 @@
+ 
+ void do_global_reset(void)
+ {
++	cf9_reset_prepare();
++
+ 	/* Ask CSE to do the global reset */
+ 	if (cse_request_global_reset() == CSE_TX_RX_SUCCESS) {
+ 		/*
 diff --git a/src/soc/intel/common/feature/lockdown/lockdown.c b/src/soc/intel/common/feature/lockdown/lockdown.c
 index 7a061b7c55..b875bc8b6d 100644
 --- a/src/soc/intel/common/feature/lockdown/lockdown.c

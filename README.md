@@ -51,7 +51,7 @@ All hardware configuration pages appear **directly under `System Configuration`*
 
 This repository contains **zero proprietary vendor binaries** and **zero board-specific SPI dumps**. All required vendor blobs (`descriptor.bin`, `me.bin`, `hsphy_gen5.bin`, `vbt.bin`, `RtkUndiDxe.efi`) are extracted deterministically from MSI's official public `7D98vC7.zip` (`E7D98IMS.C70`) archive and verified by SHA-256.
 
-### 1. Run Standalone Firmware Unit Tests (`111` Assertions)
+### 1. Run Standalone Firmware Unit Tests (`116` Assertions)
 
 ```bash
 bash tests/run_unit_tests.sh

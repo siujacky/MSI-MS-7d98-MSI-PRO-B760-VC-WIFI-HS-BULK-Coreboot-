@@ -23,7 +23,7 @@
 enum mem_level {
 	MEM_LEVEL_USER = 0,	/* settings from the setup menu */
 	MEM_LEVEL_SAFE,		/* JEDEC, 3600 MT/s, conservative training */
-	MEM_LEVEL_LAST_RESORT,	/* JEDEC, 3200 MT/s, Gear 4 */
+	MEM_LEVEL_LAST_RESORT,	/* JEDEC, 3200 MT/s, Gear 2 */
 };
 
 #define MEM_MAX_FAILS	2
@@ -40,6 +40,6 @@ enum mem_level mem_recovery_level(void);
 void mem_recovery_planned_reset(void);
 void mem_recovery_success(void);
 void mem_recovery_forgive(void);
-void mem_recovery_clear(void);
+bool mem_recovery_clear(uint16_t hash);
 
 #endif /* MAINBOARD_MSI_MS7D98_MEM_RECOVERY_H */

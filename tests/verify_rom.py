@@ -462,7 +462,7 @@ def main():
             fn_body = fn_asm("mainboard_silicon_init_params")
             init_body = fn_asm("init_mainboard")
             late_led_body = fn_asm("late_ramstage_led")
-            mw_body = fn_asm("memory_works")
+            mw_body = fn_asm("memory_works") + "\n" + fn_asm("turn_off_ez_debug_leds")
             lock_body = (
                 fn_asm("spi_bios_lock_enabled")
                 + "\n"

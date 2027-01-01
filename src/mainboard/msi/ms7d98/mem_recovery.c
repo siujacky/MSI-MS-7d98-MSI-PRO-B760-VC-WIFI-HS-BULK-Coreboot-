@@ -23,7 +23,8 @@ struct mem_state {
 	uint8_t checksum;
 } __packed;
 
-_Static_assert(STATE_CMOS_BASE + sizeof(struct mem_state) <= 0x100, "CMOS state too big");
+_Static_assert(STATE_CMOS_BASE + sizeof(struct mem_state) <= 0xfc,
+	       "CMOS mem_state overlaps peg_state");
 
 static uint8_t state_checksum(const struct mem_state *st)
 {
@@ -142,14 +143,22 @@ void mem_recovery_success(void)
 	state_store(&st);
 }
 
-void mem_recovery_clear(void)
+bool mem_recovery_clear(uint16_t hash)
 {
 	struct mem_state st;
+	const bool valid = state_load(&st);
+	const bool retrain = !valid || st.trained_hash != hash ||
+			     st.trained_level != MEM_LEVEL_USER;
 
-	/* Keep it valid, enabling recovery later must not look like a CMOS loss */
-	state_load(&st);
-	st = (struct mem_state) { .magic = STATE_MAGIC, .rtc_lost = st.rtc_lost };
+	/* Keep it valid and track hash so config changes retrain even with recovery off */
+	st = (struct mem_state) {
+		.magic = STATE_MAGIC,
+		.hash = hash,
+		.trained_hash = hash,
+		.rtc_lost = st.rtc_lost,
+	};
 	state_store(&st);
+	return retrain;
 }
 
 void mem_recovery_forgive(void)

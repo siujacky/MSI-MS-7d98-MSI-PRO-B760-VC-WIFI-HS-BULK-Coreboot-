@@ -69,6 +69,9 @@ struct ptt_cmos_state {
 	uint8_t checksum;
 } __packed;
 
+_Static_assert(PTT_CMOS_BASE + sizeof(struct ptt_cmos_state) <= 0xf0,
+	       "CMOS ptt_cmos_state overlaps mem_state");
+
 static uint8_t ptt_cmos_checksum(const struct ptt_cmos_state *st)
 {
 	return (uint8_t)(0x6dU ^ st->magic ^ (uint8_t)(st->attempted * 13U) ^ st->reserved);
@@ -323,15 +326,16 @@ static void init_mainboard(void *chip_info)
  */
 static void late_ramstage_led(void *unused)
 {
+	const bool s3_wake = acpi_is_wakeup_s3();
+
 	gpio_output(GPP_H23, 1);
-	gpio_output(GPP_H20, ez_leds_enabled() ? 0 : 1);
+	gpio_output(GPP_H20, (!s3_wake && ez_leds_enabled()) ? 0 : 1);
 
 	/*
 	 * Synchronize Intel PTT (CSME fTPM 2.0) state before init_tpm_dev runs at
 	 * BS_DEV_INIT BS_ON_EXIT. When CRB hardware already matches tpm_mode, no
-	 * HECI command is sent (0 ms boot impact). On a requested state change,
-	 * mark a planned reset for the RAM/PEG watchdogs before cse_control_ptt()
-	 * issues its one-time global reset.
+	 * HECI command is sent (0 ms boot impact). do_global_reset() marks a
+	 * planned reset for the RAM/PEG watchdogs only if CSME accepts the change.
 	 */
 	const unsigned int tpm_mode =
 		get_uint_option("tpm_mode", MS7D98_TPM_INTEL_PTT);
@@ -341,7 +345,7 @@ static void late_ramstage_led(void *unused)
 	uint8_t next_attempted = 0;
 
 	const bool do_toggle = ms7d98_should_toggle_ptt(
-		tpm_mode, ptt_active, acpi_is_wakeup_s3(),
+		tpm_mode, ptt_active, s3_wake,
 		prev_attempted, &want_ptt, &next_attempted);
 
 	if (next_attempted != prev_attempted)
@@ -350,7 +354,6 @@ static void late_ramstage_led(void *unused)
 	if (do_toggle) {
 		printk(BIOS_INFO, "TPM: Requesting CSME Intel PTT -> %s\n",
 		       want_ptt ? "ENABLED" : "DISABLED");
-		cf9_reset_prepare();
 		cse_enable_ptt(want_ptt);
 	}
 }
@@ -728,10 +731,15 @@ BOOT_STATE_INIT_ENTRY(BS_POST_DEVICE, BS_ON_ENTRY, check_chassis_intrusion, NULL
  * 4-LED hardware progress milestone #3 (Payload handoff):
  * All 4 EZ Debug LEDs OFF right as coreboot jumps into 64-bit EDK2 UEFI Payload.
  */
-static void memory_works(void *unused)
+static void turn_off_ez_debug_leds(void *unused)
 {
 	gpio_output(GPP_H23, 1);
 	gpio_output(GPP_H20, 1);
+}
+
+static void memory_works(void *unused)
+{
+	turn_off_ez_debug_leds(NULL);
 	mem_recovery_success();
 	peg_gen5_success();
 
@@ -740,6 +748,7 @@ static void memory_works(void *unused)
 }
 
 BOOT_STATE_INIT_ENTRY(BS_PAYLOAD_BOOT, BS_ON_ENTRY, memory_works, NULL);
+BOOT_STATE_INIT_ENTRY(BS_OS_RESUME, BS_ON_ENTRY, turn_off_ez_debug_leds, NULL);
 
 static void log_pch_rp_endpoint(unsigned int devfn, const char *tag)
 {
@@ -809,15 +818,37 @@ static enum peg_link peg_link_state(void)
 		return PEG_LINK_OK;
 
 	const uint32_t ep_lnkcap = pci_read_config32(ep, ep_cap + PCI_EXP_LNKCAP);
-	const unsigned int speed = lnksta & 0xf;
-	const unsigned int width = (lnksta >> 4) & 0x3f;
 	const unsigned int max_speed = MIN(lnkcap & 0xf, ep_lnkcap & 0xf);
 	const unsigned int max_width = MIN((lnkcap >> 4) & 0x3f, (ep_lnkcap >> 4) & 0x3f);
+	unsigned int speed = lnksta & 0xf;
+	unsigned int width = (lnksta >> 4) & 0x3f;
+
+	/*
+	 * Only test Gen5 speed degradation when the installed card actually
+	 * supports Gen5 (avoid misfiring on Gen1-idle straps of Gen3/Gen4 GPUs).
+	 * If a Gen5 link came up slower or narrower, retrain once before failing.
+	 */
+	const bool check_speed = max_speed >= 5;
+	if ((check_speed && speed < max_speed) || width < max_width) {
+		uint16_t lnkctl = pci_read_config16(rp, cap + PCI_EXP_LNKCTL);
+		pci_write_config16(rp, cap + PCI_EXP_LNKCTL, lnkctl | PCI_EXP_LNKCTL_RL);
+		for (unsigned int ms = 0; ms < 50; ms++) {
+			mdelay(1);
+			const uint16_t cur = pci_read_config16(rp, cap + PCI_EXP_LNKSTA);
+			if (!(cur & PCI_EXP_LNKSTA_LT) && (cur & PCI_EXP_LNKSTA_DLLLA))
+				break;
+		}
+		const uint16_t retrained = pci_read_config16(rp, cap + PCI_EXP_LNKSTA);
+		if (!(retrained & PCI_EXP_LNKSTA_DLLLA))
+			return PEG_LINK_DOWN;
+		speed = retrained & 0xf;
+		width = (retrained >> 4) & 0x3f;
+	}
 
 	printk(BIOS_INFO, "PEG: link is Gen%u x%u, both ends support Gen%u x%u\n",
 	       speed, width, max_speed, max_width);
 
-	if (speed < max_speed || width < max_width)
+	if ((check_speed && speed < max_speed) || width < max_width)
 		return PEG_LINK_DEGRADED;
 
 	return PEG_LINK_OK;
@@ -1041,9 +1072,11 @@ void mainboard_update_soc_chip_config(struct soc_intel_alderlake_config *config)
 	/* Intel SpeedStep (EIST) & Speed Shift (HWP) */
 	config->eist_enable = get_uint_option("eist_hwp", 1) != 0;
 
-	/* CPU Max Temperature Limit -> TCC Activation Offset */
+	/* CPU Max Temperature Limit -> TCC Activation Offset (read fused TjMax from MSR 0x1A2) */
 	const unsigned int max_temp_c = get_uint_option("cpu_max_temp_c", 100);
-	config->tcc_offset = ms7d98_calc_tcc_offset(max_temp_c, 100);
+	const uint8_t tj_max_c =
+		(uint8_t)((rdmsr(MSR_TEMPERATURE_TARGET).lo >> 16) & 0xffU);
+	config->tcc_offset = ms7d98_calc_tcc_offset(max_temp_c, tj_max_c);
 	if (config->tcc_offset)
 		printk(BIOS_INFO, "THERMAL: CPU Max Temp %u C -> TCC offset %u\n",
 		       max_temp_c, config->tcc_offset);
@@ -1109,7 +1142,6 @@ void mainboard_silicon_init_params(FSP_S_CONFIG *params)
 	}
 
 	params->SataSalpSupport = get_uint_option("sata_alpm", 0) ? 1 : 0;
-	params->EnableTcoTimer = get_uint_option("tco_watchdog", 1) ? 1 : 0;
 
 	/* Optional per-slot PCH PCIe link speed caps (PCI_E3 = RP5 [4], M2_2 = RP25 [24]) */
 	const uint8_t pci_e3_speed =

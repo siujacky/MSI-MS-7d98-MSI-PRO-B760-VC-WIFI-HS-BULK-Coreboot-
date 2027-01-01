@@ -215,6 +215,7 @@ static void apply_premem_cpu_and_vr_options(FSP_M_CONFIG *m_cfg, bool in_recover
 		const uint16_t mv = neg ? (uint16_t)(voff_sel * 25U) :
 					  (uint16_t)((voff_sel - 6U) * 25U);
 		m_cfg->OcSupport = 1;
+		m_cfg->CoreVfConfigScope = 1;
 		if (neg)
 			m_cfg->UnderVoltProtection = 0;
 		for (size_t i = 0; i < ARRAY_SIZE(m_cfg->PerCoreVoltageOffset); i++) {

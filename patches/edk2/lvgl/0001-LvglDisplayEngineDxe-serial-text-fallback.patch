@@ -1,5 +1,5 @@
 diff --git i/LvglDisplayEngineDxe/LvglDisplayEngineDxe.c w/LvglDisplayEngineDxe/LvglDisplayEngineDxe.c
-index 345ab70..2e79871 100644
+index 345ab70..c0eb0f8 100644
 --- i/LvglDisplayEngineDxe/LvglDisplayEngineDxe.c
 +++ w/LvglDisplayEngineDxe/LvglDisplayEngineDxe.c
 @@ -1,10 +1,12 @@
@@ -207,13 +207,14 @@ index 345ab70..2e79871 100644
    return LvglHiiCreatePopup (PopupStyle, PopupType, HiiHandle, Message, UserSelection);
  }
  
-@@ -59,14 +198,6 @@ STATIC EFI_HII_POPUP_PROTOCOL  mHiiPopup = {
+@@ -59,14 +198,8 @@ STATIC EFI_HII_POPUP_PROTOCOL  mHiiPopup = {
    LvglHiiPopupCreate
  };
  
 -/**
 -  Display one form and return user input.
--
++STATIC BOOLEAN  mEngineActive = FALSE;
+ 
 -  @param[in]  FormData        Form data to be displayed.
 -  @param[out] UserInputData   User input result.
 -
@@ -222,17 +223,30 @@ index 345ab70..2e79871 100644
  STATIC
  EFI_STATUS
  EFIAPI
-@@ -75,14 +206,15 @@ LvglFormDisplay (
+@@ -75,14 +208,28 @@ LvglFormDisplay (
    OUT USER_INPUT                *UserInputData
    )
  {
 -  DEBUG ((DEBUG_INFO, "LvglDisplayEngine: FormDisplay() called -- FormId=0x%x\n", FormData->FormId));
-+  if (ShouldUseFallbackTextEngine ()) {
-+    mUsingFallback = TRUE;
++  BOOLEAN  UseFallback;
++
++  UseFallback = ShouldUseFallbackTextEngine ();
++  if (mEngineActive && (UseFallback != mUsingFallback)) {
++    if (mUsingFallback) {
++      if (mFallbackEngine != NULL) {
++        mFallbackEngine->ExitDisplay ();
++      }
++    } else {
++      LvglRendererCleanup ();
++    }
++  }
++
++  mUsingFallback = UseFallback;
++  mEngineActive  = TRUE;
++  if (UseFallback) {
 +    return mFallbackEngine->FormDisplay (FormData, UserInputData);
 +  }
  
-+  mUsingFallback = FALSE;
    return LvglRenderForm (FormData, UserInputData);
  }
  
@@ -242,11 +256,12 @@ index 345ab70..2e79871 100644
  STATIC
  VOID
  EFIAPI
-@@ -90,16 +222,14 @@ LvglExitDisplay (
+@@ -90,16 +237,15 @@ LvglExitDisplay (
    VOID
    )
  {
 -  DEBUG ((DEBUG_INFO, "LvglDisplayEngine: ExitDisplay() called\n"));
++  mEngineActive = FALSE;
 +  if (mUsingFallback && (mFallbackEngine != NULL)) {
 +    mFallbackEngine->ExitDisplay ();
 +    return;
@@ -263,7 +278,7 @@ index 345ab70..2e79871 100644
  STATIC
  UINTN
  EFIAPI
-@@ -107,19 +237,13 @@ LvglConfirmDataChange (
+@@ -107,19 +253,13 @@ LvglConfirmDataChange (
    VOID
    )
  {
@@ -286,7 +301,7 @@ index 345ab70..2e79871 100644
  EFI_STATUS
  EFIAPI
  LvglDisplayEngineInit (
-@@ -129,12 +253,10 @@ LvglDisplayEngineInit (
+@@ -129,12 +269,10 @@ LvglDisplayEngineInit (
  {
    EFI_STATUS  Status;
  
@@ -303,7 +318,7 @@ index 345ab70..2e79871 100644
    mPrivateData.Protocol.ConfirmDataChange = LvglConfirmDataChange;
  
    Status = gBS->InstallProtocolInterface (
-@@ -145,10 +267,6 @@ LvglDisplayEngineInit (
+@@ -145,10 +283,6 @@ LvglDisplayEngineInit (
                    );
    ASSERT_EFI_ERROR (Status);
  
@@ -314,7 +329,7 @@ index 345ab70..2e79871 100644
    Status = gBS->InstallProtocolInterface (
                    &mPrivateData.Handle,
                    &gEfiHiiPopupProtocolGuid,
-@@ -157,11 +275,6 @@ LvglDisplayEngineInit (
+@@ -157,11 +291,6 @@ LvglDisplayEngineInit (
                    );
    ASSERT_EFI_ERROR (Status);
  
@@ -326,7 +341,7 @@ index 345ab70..2e79871 100644
    {
      EDKII_FORM_BROWSER_EXTENSION_PROTOCOL  *FormBrowserEx;
      EFI_INPUT_KEY                          HotKey;
-@@ -181,33 +294,18 @@ LvglDisplayEngineInit (
+@@ -181,33 +310,21 @@ LvglDisplayEngineInit (
      }
    }
  
@@ -359,10 +374,13 @@ index 345ab70..2e79871 100644
 -  DEBUG ((DEBUG_INFO, "LvglDisplayEngine: unloaded -- %r\n", Status));
 -
 -  return Status;
-+  return gBS->UninstallProtocolInterface (
++  return gBS->UninstallMultipleProtocolInterfaces (
 +                mPrivateData.Handle,
 +                &gEdkiiFormDisplayEngineProtocolGuid,
-+                &mPrivateData.Protocol
++                &mPrivateData.Protocol,
++                &gEfiHiiPopupProtocolGuid,
++                &mHiiPopup,
++                NULL
 +                );
  }
 diff --git i/LvglDisplayEngineDxe/LvglDisplayEngineDxe.inf w/LvglDisplayEngineDxe/LvglDisplayEngineDxe.inf

@@ -657,7 +657,7 @@ index 41c40a61c3..2c706e405c 100644
  [Pcd]
    gEfiMdeModulePkgTokenSpaceGuid.PcdLogoFileGuid          ## SOMETIMES_CONSUMES
 diff --git i/UefiPayloadPkg/CfrSetupMenuDxe/CfrSetupMenuDxe.inf w/UefiPayloadPkg/CfrSetupMenuDxe/CfrSetupMenuDxe.inf
-index ceaa96bee3..3c055c8fc4 100644
+index ceaa96bee3..40e42c1bf7 100644
 --- i/UefiPayloadPkg/CfrSetupMenuDxe/CfrSetupMenuDxe.inf
 +++ w/UefiPayloadPkg/CfrSetupMenuDxe/CfrSetupMenuDxe.inf
 @@ -36,6 +36,8 @@
@@ -669,6 +669,14 @@ index ceaa96bee3..3c055c8fc4 100644
    VariablePolicyHelperLib
    UefiHiiServicesLib
    UefiLib
+@@ -52,6 +54,7 @@
+ [Protocols]
+   gEfiDevicePathProtocolGuid        ## PRODUCES
+   gEfiHiiConfigAccessProtocolGuid   ## PRODUCES
++  gEfiHiiPopupProtocolGuid          ## SOMETIMES_CONSUMES
+   gEdkiiVariablePolicyProtocolGuid  ## SOMETIMES_CONSUMES
+ 
+ [Depex]
 diff --git i/UefiPayloadPkg/CfrSetupMenuDxe/SetupMenu.h w/UefiPayloadPkg/CfrSetupMenuDxe/SetupMenu.h
 index 568226b7d8..cb9055c3e7 100644
 --- i/UefiPayloadPkg/CfrSetupMenuDxe/SetupMenu.h
@@ -695,10 +703,10 @@ index 568226b7d8..cb9055c3e7 100644
    This function allows a caller to extract the current configuration for one
    or more named elements from the target driver.
 diff --git i/UefiPayloadPkg/CfrSetupMenuDxe/SetupMenuCfr.c w/UefiPayloadPkg/CfrSetupMenuDxe/SetupMenuCfr.c
-index 6dc441f5c8..4421c4d6aa 100644
+index 6dc441f5c8..ca23fc9cd8 100644
 --- i/UefiPayloadPkg/CfrSetupMenuDxe/SetupMenuCfr.c
 +++ w/UefiPayloadPkg/CfrSetupMenuDxe/SetupMenuCfr.c
-@@ -15,6 +15,8 @@
+@@ -15,12 +15,15 @@
  #include <Library/HiiLib.h>
  #include <Library/HobLib.h>
  #include <Library/MemoryAllocationLib.h>
@@ -707,11 +715,49 @@ index 6dc441f5c8..4421c4d6aa 100644
  #include <Library/UefiBootServicesTableLib.h>
  #include <Library/UefiLib.h>
  #include <Library/VariablePolicyHelperLib.h>
-@@ -372,6 +374,801 @@ CfrProduceHiiForDependency (
+ #include <Library/UefiRuntimeServicesTableLib.h>
+ #include <Guid/CfrSetupMenuGuid.h>
+ #include <Guid/VariableFormat.h>
++#include <Protocol/HiiPopup.h>
+ 
+ typedef struct _CFR_LOCK_AT_BOOT_ENTRY {
+   struct _CFR_LOCK_AT_BOOT_ENTRY  *Next;
+@@ -190,9 +193,29 @@ CfrConvertVarBinaryToStrings (
+   EFI_STATUS  Status;
+ 
+   ASSERT ((CfrString != NULL) && (UnicodeString != NULL));
++  if (UnicodeString == NULL) {
++    return;
++  }
+ 
+-  *UnicodeString = AllocatePool (CfrString->data_length * sizeof (CHAR16));
++  if ((CfrString == NULL) || (CfrString->data_length == 0)) {
++    *UnicodeString = AllocateZeroPool (sizeof (CHAR16));
++    if ((HiiStringId != NULL) && (*UnicodeString != NULL)) {
++      *HiiStringId = HiiSetString (mSetupMenuPrivate.HiiHandle, 0, *UnicodeString, NULL);
++    }
++
++    return;
++  }
++
++  *UnicodeString = AllocateZeroPool (CfrString->data_length * sizeof (CHAR16));
+   ASSERT (*UnicodeString != NULL);
++  if (*UnicodeString == NULL) {
++    if (HiiStringId != NULL) {
++      *HiiStringId = STRING_TOKEN (STR_EMPTY_STRING);
++    }
++
++    return;
++  }
++
+   Status = AsciiStrToUnicodeStrS (
+              (CHAR8 *)CfrString->data,
+              *UnicodeString,
+@@ -372,6 +395,900 @@ CfrProduceHiiForDependency (
    ASSERT (TempHiiBuffer != NULL);
  }
  
-+#define CFR_MAX_DEP_NODES  256
++#define CFR_MAX_DEP_NODES  384
 +#define CFR_MAX_DEP_VALS   8
 +
 +typedef struct {
@@ -732,6 +778,8 @@ index 6dc441f5c8..4421c4d6aa 100644
 +  CHAR16  Name[CFR_MAX_OPT_NAME_CHARS];
 +  UINT64  NameHash;
 +  UINT32  DefaultValue;
++  UINT32  MinValue;
++  UINT32  MaxValue;
 +  UINT32  Attributes;
 +} CFR_TRACKED_OPTION;
 +
@@ -815,8 +863,53 @@ index 6dc441f5c8..4421c4d6aa 100644
 +  StrCpyS (mTrackedOptions[mTrackedOptionCount].Name, CFR_MAX_OPT_NAME_CHARS, VariableName);
 +  mTrackedOptions[mTrackedOptionCount].NameHash     = CfrHashName64 (VariableName);
 +  mTrackedOptions[mTrackedOptionCount].DefaultValue = *(CONST UINT32 *)DefaultValue;
++  mTrackedOptions[mTrackedOptionCount].MinValue     = 0;
++  mTrackedOptions[mTrackedOptionCount].MaxValue     = MAX_UINT32;
 +  mTrackedOptions[mTrackedOptionCount].Attributes   = VariableAttributes;
 +  mTrackedOptionCount++;
++}
++
++STATIC
++VOID
++CfrUpdateLatestTrackedBounds (
++  IN UINT32  MinValue,
++  IN UINT32  MaxValue
++  )
++{
++  if ((mTrackedOptionCount == 0) || (MinValue > MaxValue)) {
++    return;
++  }
++
++  mTrackedOptions[mTrackedOptionCount - 1].MinValue = MinValue;
++  mTrackedOptions[mTrackedOptionCount - 1].MaxValue = MaxValue;
++}
++
++STATIC
++VOID
++CfrShowProfilePopup (
++  IN EFI_STRING_ID  MessageId
++  )
++{
++  EFI_STATUS              Status;
++  EFI_HII_POPUP_PROTOCOL  *HiiPopup;
++  EFI_HII_POPUP_SELECTION Selection;
++
++  if (mSetupMenuPrivate.HiiHandle == NULL) {
++    return;
++  }
++
++  HiiPopup = NULL;
++  Status   = gBS->LocateProtocol (&gEfiHiiPopupProtocolGuid, NULL, (VOID **)&HiiPopup);
++  if (!EFI_ERROR (Status) && (HiiPopup != NULL)) {
++    HiiPopup->CreatePopup (
++                HiiPopup,
++                EfiHiiPopupStyleInfo,
++                EfiHiiPopupTypeOk,
++                mSetupMenuPrivate.HiiHandle,
++                MessageId,
++                &Selection
++                );
++  }
 +}
 +
 +STATIC
@@ -954,17 +1047,25 @@ index 6dc441f5c8..4421c4d6aa 100644
 +  Blob->Count = 0;
 +
 +  for (Idx = 0; Idx < mTrackedOptionCount; Idx++) {
-+    CurVal  = mTrackedOptions[Idx].DefaultValue;
-+    ValSize = sizeof (CurVal);
-+    Status  = gRT->GetVariable (
-+                     mTrackedOptions[Idx].Name,
-+                     &gEficorebootNvDataGuid,
-+                     NULL,
-+                     &ValSize,
-+                     &CurVal
-+                     );
-+    if (EFI_ERROR (Status) || (ValSize != sizeof (CurVal))) {
-+      CurVal = mTrackedOptions[Idx].DefaultValue;
++    CurVal = mTrackedOptions[Idx].DefaultValue;
++    if (!HiiGetBrowserData (
++           &gEficorebootNvDataGuid,
++           mTrackedOptions[Idx].Name,
++           sizeof (CurVal),
++           (UINT8 *)&CurVal
++           ))
++    {
++      ValSize = sizeof (CurVal);
++      Status  = gRT->GetVariable (
++                       mTrackedOptions[Idx].Name,
++                       &gEficorebootNvDataGuid,
++                       NULL,
++                       &ValSize,
++                       &CurVal
++                       );
++      if (EFI_ERROR (Status) || (ValSize != sizeof (CurVal))) {
++        CurVal = mTrackedOptions[Idx].DefaultValue;
++      }
 +    }
 +
 +    Blob->Items[Blob->Count].NameHash = mTrackedOptions[Idx].NameHash;
@@ -1010,7 +1111,7 @@ index 6dc441f5c8..4421c4d6aa 100644
 +}
 +
 +STATIC
-+VOID
++BOOLEAN
 +CfrLoadProfileSlot (
 +  IN UINTN  Slot
 +  )
@@ -1022,11 +1123,12 @@ index 6dc441f5c8..4421c4d6aa 100644
 +  UINTN             ItemIdx;
 +  UINTN             OptIdx;
 +  UINTN             Applied;
++  UINT32            Val;
 +  CHAR16            Msg[144];
 +
 +  Blob = AllocateZeroPool (sizeof (*Blob));
 +  if (Blob == NULL) {
-+    return;
++    return FALSE;
 +  }
 +
 +  HeaderBytes = OFFSET_OF (CFR_PROFILE_BLOB, Items);
@@ -1058,21 +1160,35 @@ index 6dc441f5c8..4421c4d6aa 100644
 +      Msg,
 +      NULL
 +      );
-+    return;
++    return FALSE;
 +  }
 +
 +  Applied = 0;
 +  for (ItemIdx = 0; ItemIdx < Blob->Count; ItemIdx++) {
 +    for (OptIdx = 0; OptIdx < mTrackedOptionCount; OptIdx++) {
 +      if (mTrackedOptions[OptIdx].NameHash == Blob->Items[ItemIdx].NameHash) {
++        Val = Blob->Items[ItemIdx].Value;
++        if ((Val < mTrackedOptions[OptIdx].MinValue) ||
++            (Val > mTrackedOptions[OptIdx].MaxValue))
++        {
++          break;
++        }
++
 +        Status = gRT->SetVariable (
 +                        mTrackedOptions[OptIdx].Name,
 +                        &gEficorebootNvDataGuid,
 +                        mTrackedOptions[OptIdx].Attributes,
 +                        sizeof (UINT32),
-+                        &Blob->Items[ItemIdx].Value
++                        &Val
 +                        );
 +        if (!EFI_ERROR (Status)) {
++          HiiSetBrowserData (
++            &gEficorebootNvDataGuid,
++            mTrackedOptions[OptIdx].Name,
++            sizeof (UINT32),
++            (CONST UINT8 *)&Val,
++            NULL
++            );
 +          Applied++;
 +        }
 +
@@ -1097,6 +1213,11 @@ index 6dc441f5c8..4421c4d6aa 100644
 +    Msg,
 +    NULL
 +    );
++  if (Applied > 0) {
++    CfrShowProfilePopup (STRING_TOKEN (STR_CFR_PROFILES_ACTION_STATUS));
++  }
++
++  return (BOOLEAN)(Applied > 0);
 +}
 +
 +STATIC
@@ -1130,7 +1251,7 @@ index 6dc441f5c8..4421c4d6aa 100644
 +}
 +
 +STATIC
-+VOID
++BOOLEAN
 +CfrRestoreAllFactoryDefaults (
 +  VOID
 +  )
@@ -1150,6 +1271,13 @@ index 6dc441f5c8..4421c4d6aa 100644
 +                    &mTrackedOptions[Idx].DefaultValue
 +                    );
 +    if (!EFI_ERROR (Status)) {
++      HiiSetBrowserData (
++        &gEficorebootNvDataGuid,
++        mTrackedOptions[Idx].Name,
++        sizeof (UINT32),
++        (CONST UINT8 *)&mTrackedOptions[Idx].DefaultValue,
++        NULL
++        );
 +      Applied++;
 +    }
 +  }
@@ -1168,6 +1296,11 @@ index 6dc441f5c8..4421c4d6aa 100644
 +    Msg,
 +    NULL
 +    );
++  if (Applied > 0) {
++    CfrShowProfilePopup (STRING_TOKEN (STR_CFR_PROFILES_ACTION_STATUS));
++  }
++
++  return (BOOLEAN)(Applied > 0);
 +}
 +
 +EFI_STATUS
@@ -1178,6 +1311,9 @@ index 6dc441f5c8..4421c4d6aa 100644
 +  OUT EFI_BROWSER_ACTION_REQUEST  *ActionRequest
 +  )
 +{
++  BOOLEAN  NeedReset;
++
++  NeedReset = FALSE;
 +  if (ActionRequest != NULL) {
 +    *ActionRequest = EFI_BROWSER_ACTION_REQUEST_NONE;
 +  }
@@ -1203,7 +1339,7 @@ index 6dc441f5c8..4421c4d6aa 100644
 +      CfrSaveProfileSlot (0);
 +      break;
 +    case CFR_ACTION_LOAD_PROFILE_1:
-+      CfrLoadProfileSlot (0);
++      NeedReset = CfrLoadProfileSlot (0);
 +      break;
 +    case CFR_ACTION_CLEAR_PROFILE_1:
 +      CfrClearProfileSlot (0);
@@ -1212,7 +1348,7 @@ index 6dc441f5c8..4421c4d6aa 100644
 +      CfrSaveProfileSlot (1);
 +      break;
 +    case CFR_ACTION_LOAD_PROFILE_2:
-+      CfrLoadProfileSlot (1);
++      NeedReset = CfrLoadProfileSlot (1);
 +      break;
 +    case CFR_ACTION_CLEAR_PROFILE_2:
 +      CfrClearProfileSlot (1);
@@ -1221,16 +1357,20 @@ index 6dc441f5c8..4421c4d6aa 100644
 +      CfrSaveProfileSlot (2);
 +      break;
 +    case CFR_ACTION_LOAD_PROFILE_3:
-+      CfrLoadProfileSlot (2);
++      NeedReset = CfrLoadProfileSlot (2);
 +      break;
 +    case CFR_ACTION_CLEAR_PROFILE_3:
 +      CfrClearProfileSlot (2);
 +      break;
 +    case CFR_ACTION_RESTORE_DEFAULTS:
-+      CfrRestoreAllFactoryDefaults ();
++      NeedReset = CfrRestoreAllFactoryDefaults ();
 +      break;
 +    default:
 +      return EFI_UNSUPPORTED;
++  }
++
++  if (NeedReset && (ActionRequest != NULL)) {
++    *ActionRequest = EFI_BROWSER_ACTION_REQUEST_RESET;
 +  }
 +
 +  return EFI_SUCCESS;
@@ -1425,7 +1565,12 @@ index 6dc441f5c8..4421c4d6aa 100644
 +  UINT32  Idx;
 +  UINT32  Count;
 +
-+  if ((ObjectId == 0) || (mCfrDepNodeCount >= CFR_MAX_DEP_NODES)) {
++  if (ObjectId == 0) {
++    return;
++  }
++
++  if (mCfrDepNodeCount >= CFR_MAX_DEP_NODES) {
++    DEBUG ((DEBUG_WARN, "CFR: Dependency table full (%u)\n", (UINT32)CFR_MAX_DEP_NODES));
 +    return;
 +  }
 +
@@ -1509,7 +1654,7 @@ index 6dc441f5c8..4421c4d6aa 100644
  /**
    Produce variable and VARSTORE for CFR option name.
  
-@@ -456,6 +1253,14 @@ CfrProduceStorageForOption (
+@@ -456,6 +1373,14 @@ CfrProduceStorageForOption (
      CfrQueueLockAtBoot (VariableCfrName);
    }
  
@@ -1524,7 +1669,7 @@ index 6dc441f5c8..4421c4d6aa 100644
    FreePool (VariableCfrName);
  
    //
-@@ -522,6 +1327,7 @@ CfrProcessFormOption (
+@@ -522,6 +1447,7 @@ CfrProcessFormOption (
    EFI_STRING_ID       HiiFormNameStringId;
    UINT8               *TempHiiBuffer;
    UINTN               FormProcessedLength;
@@ -1532,7 +1677,18 @@ index 6dc441f5c8..4421c4d6aa 100644
  
    //
    // Extract variable-length fields that follow the header
-@@ -549,14 +1355,13 @@ CfrProcessFormOption (
+@@ -529,6 +1455,10 @@ CfrProcessFormOption (
+   FormProcessedLength = sizeof (CFR_OPTION_FORM);
+   CfrFormName = CfrExtractVarBinary ((UINT8 *)Option, &FormProcessedLength, CB_TAG_CFR_VARCHAR_UI_NAME);
+   ASSERT (CfrFormName != NULL);
++  if (CfrFormName == NULL) {
++    *ProcessedLength += Option->size;
++    return;
++  }
+ 
+   // Dependency values are optional
+   DepValues = NULL;
+@@ -549,14 +1479,13 @@ CfrProcessFormOption (
    CfrConvertVarBinaryToStrings (CfrFormName, &HiiFormNameString, &HiiFormNameStringId);
    FreePool (HiiFormNameString);
  
@@ -1554,7 +1710,7 @@ index 6dc441f5c8..4421c4d6aa 100644
  
    if (Option->flags & CFR_OPTFLAG_SUPPRESS) {
      CfrProduceHiiForFlags (StartOpCodeHandle, EFI_IFR_SUPPRESS_IF_OP);
-@@ -583,9 +1388,10 @@ CfrProcessFormOption (
+@@ -583,9 +1512,10 @@ CfrProcessFormOption (
      ASSERT (TempHiiBuffer != NULL);
    }
  
@@ -1566,7 +1722,7 @@ index 6dc441f5c8..4421c4d6aa 100644
    }
  
    *ProcessedLength += FormProcessedLength;
-@@ -624,6 +1430,7 @@ CfrProcessNumericOption (
+@@ -624,6 +1554,7 @@ CfrProcessNumericOption (
    CFR_VARBINARY   *CfrEnumUiString;
    CHAR16          *HiiEnumStrings;
    EFI_STRING_ID   HiiEnumStringsId;
@@ -1574,7 +1730,18 @@ index 6dc441f5c8..4421c4d6aa 100644
  
    //
    // Extract variable-length fields that follow the header
-@@ -671,18 +1478,26 @@ CfrProcessNumericOption (
+@@ -634,6 +1565,10 @@ CfrProcessNumericOption (
+   ASSERT (CfrOptionName != NULL);
+   CfrDisplayName = CfrExtractVarBinary ((UINT8 *)Option, &OptionProcessedLength, CB_TAG_CFR_VARCHAR_UI_NAME);
+   ASSERT (CfrDisplayName != NULL);
++  if ((CfrOptionName == NULL) || (CfrDisplayName == NULL)) {
++    *ProcessedLength += Option->size;
++    return;
++  }
+ 
+   // Help text is optional
+   CfrHelpText = CfrExtractVarBinary ((UINT8 *)Option, &OptionProcessedLength, CB_TAG_CFR_VARCHAR_UI_HELPTEXT);
+@@ -671,18 +1606,26 @@ CfrProcessNumericOption (
      );
  
    QuestionFlags = EFI_IFR_FLAG_RESET_REQUIRED;
@@ -1609,7 +1776,60 @@ index 6dc441f5c8..4421c4d6aa 100644
  
    if (Option->flags & CFR_OPTFLAG_SUPPRESS) {
      CfrProduceHiiForFlags (StartOpCodeHandle, EFI_IFR_SUPPRESS_IF_OP);
-@@ -819,9 +1634,10 @@ CfrProcessNumericOption (
+@@ -717,6 +1660,11 @@ CfrProcessNumericOption (
+   //
+   OptionOpCodeHandle = NULL;
+   if (Option->tag == CB_TAG_CFR_OPTION_ENUM) {
++    UINT32  EnumMin;
++    UINT32  EnumMax;
++
++    EnumMin = MAX_UINT32;
++    EnumMax = 0;
+     OptionOpCodeHandle = HiiAllocateOpCodeHandle ();
+     ASSERT (OptionOpCodeHandle != NULL);
+ 
+@@ -724,6 +1672,13 @@ CfrProcessNumericOption (
+     while (OptionProcessedLength < Option->size) {
+       CfrEnumValues = (CFR_ENUM_VALUE *)((UINT8 *)Option + OptionProcessedLength);
+       ASSERT (CfrEnumValues->tag == CB_TAG_CFR_ENUM_VALUE);
++      if (CfrEnumValues->value < EnumMin) {
++        EnumMin = CfrEnumValues->value;
++      }
++
++      if (CfrEnumValues->value > EnumMax) {
++        EnumMax = CfrEnumValues->value;
++      }
+ 
+       CfrEnumUiString = (CFR_VARBINARY *)((UINT8 *)CfrEnumValues + sizeof (CFR_ENUM_VALUE));
+       ASSERT (CfrEnumUiString->tag == CB_TAG_CFR_VARCHAR_UI_NAME);
+@@ -742,6 +1697,10 @@ CfrProcessNumericOption (
+       OptionProcessedLength += CfrEnumValues->size;
+     }
+ 
++    if (EnumMin <= EnumMax) {
++      CfrUpdateLatestTrackedBounds (EnumMin, EnumMax);
++    }
++
+     TempHiiBuffer = HiiCreateOneOfOpCode (
+                       StartOpCodeHandle,
+                       QuestionIdVarStoreId,
+@@ -756,6 +1715,7 @@ CfrProcessNumericOption (
+                       );
+     ASSERT (TempHiiBuffer != NULL);
+   } else if (Option->tag == CB_TAG_CFR_OPTION_NUMBER) {
++    CfrUpdateLatestTrackedBounds (Option->min, Option->max);
+     TempHiiBuffer = HiiCreateNumericOpCode (
+                       StartOpCodeHandle,
+                       QuestionIdVarStoreId,
+@@ -774,6 +1734,7 @@ CfrProcessNumericOption (
+                       );
+     ASSERT (TempHiiBuffer != NULL);
+   } else if (Option->tag == CB_TAG_CFR_OPTION_BOOL) {
++    CfrUpdateLatestTrackedBounds (0, 1);
+     OptionOpCodeHandle = HiiAllocateOpCodeHandle ();
+     ASSERT (OptionOpCodeHandle != NULL);
+ 
+@@ -819,9 +1780,10 @@ CfrProcessNumericOption (
      ASSERT (TempHiiBuffer != NULL);
    }
  
@@ -1621,7 +1841,7 @@ index 6dc441f5c8..4421c4d6aa 100644
    }
  
    if (OptionOpCodeHandle != NULL) {
-@@ -865,6 +1681,7 @@ CfrProcessCharacterOption (
+@@ -865,6 +1827,7 @@ CfrProcessCharacterOption (
    UINT8           QuestionFlags;
    VOID            *DefaultOpCodeHandle;
    UINT8           *TempHiiBuffer;
@@ -1629,7 +1849,7 @@ index 6dc441f5c8..4421c4d6aa 100644
  
    //
    // Extract variable-length fields that follow the header
-@@ -942,14 +1759,13 @@ CfrProcessCharacterOption (
+@@ -942,14 +1905,13 @@ CfrProcessCharacterOption (
      }
    }
  
@@ -1651,7 +1871,7 @@ index 6dc441f5c8..4421c4d6aa 100644
  
    if (Option->flags & CFR_OPTFLAG_SUPPRESS) {
      CfrProduceHiiForFlags (StartOpCodeHandle, EFI_IFR_SUPPRESS_IF_OP);
-@@ -1024,17 +1840,96 @@ CfrProcessCharacterOption (
+@@ -1024,17 +1986,96 @@ CfrProcessCharacterOption (
      ASSERT (TempHiiBuffer != NULL);
    }
  
@@ -1750,7 +1970,7 @@ index 6dc441f5c8..4421c4d6aa 100644
  
  **/
  VOID
-@@ -1043,131 +1938,186 @@ CfrCreateRuntimeComponents (
+@@ -1043,131 +2084,190 @@ CfrCreateRuntimeComponents (
    VOID
    )
  {
@@ -1860,10 +2080,7 @@ index 6dc441f5c8..4421c4d6aa 100644
 -    //
 -    while (ProcessedLength < CfrFormHob->size) {
 -      CfrFormData = (CFR_OPTION_FORM *)((UINT8 *)CfrFormHob + ProcessedLength);
-+      FormHeaderLength = sizeof (CFR_OPTION_FORM);
-+      CfrFormName      = CfrExtractVarBinary ((UINT8 *)CfrFormHob, &FormHeaderLength, CB_TAG_CFR_VARCHAR_UI_NAME);
-+      ASSERT (CfrFormName != NULL);
- 
+-
 -      switch (CfrFormData->tag) {
 -        case CB_TAG_CFR_OPTION_FORM:
 -          DEBUG ((DEBUG_INFO, "CFR: Nested form, will produce subtitle\n"));
@@ -1900,11 +2117,12 @@ index 6dc441f5c8..4421c4d6aa 100644
 -            ));
 -          ProcessedLength += CfrFormData->size;
 -          break;
-+      DepValues    = NULL;
-+      NumDepValues = 0;
-+      CfrDepValues = CfrExtractVarBinary ((UINT8 *)CfrFormHob, &FormHeaderLength, CB_TAG_CFR_DEP_VALUES);
-+      if (CfrDepValues != NULL) {
-+        CfrConvertVarBinaryToUint32Array (CfrDepValues, &DepValues, &NumDepValues);
++      FormHeaderLength = sizeof (CFR_OPTION_FORM);
++      CfrFormName      = CfrExtractVarBinary ((UINT8 *)CfrFormHob, &FormHeaderLength, CB_TAG_CFR_VARCHAR_UI_NAME);
++      ASSERT (CfrFormName != NULL);
++      if (CfrFormName == NULL) {
++        GuidHob = GetNextGuidHob (&gEfiCfrSetupMenuFormGuid, GET_NEXT_HOB (GuidHob));
++        continue;
        }
 -    }
  
@@ -1916,6 +2134,13 @@ index 6dc441f5c8..4421c4d6aa 100644
 -                      0
 -                  );
 -    ASSERT (TempHiiBuffer != NULL);
++      DepValues    = NULL;
++      NumDepValues = 0;
++      CfrDepValues = CfrExtractVarBinary ((UINT8 *)CfrFormHob, &FormHeaderLength, CB_TAG_CFR_DEP_VALUES);
++      if (CfrDepValues != NULL) {
++        CfrConvertVarBinaryToUint32Array (CfrDepValues, &DepValues, &NumDepValues);
++      }
++
 +      HiiFormNameString = NULL;
 +      CfrConvertVarBinaryToStrings (CfrFormName, &HiiFormNameString, NULL);
 +      TitleToken = mSubFormTitleTokens[SubFormIndex];
@@ -2650,10 +2875,10 @@ index 0000000000..f49eba6a64
 +  );
 diff --git i/UefiPayloadPkg/Library/MysticLightLib/MysticLightLib.c w/UefiPayloadPkg/Library/MysticLightLib/MysticLightLib.c
 new file mode 100644
-index 0000000000..f4a50062c0
+index 0000000000..9885b9bdea
 --- /dev/null
 +++ w/UefiPayloadPkg/Library/MysticLightLib/MysticLightLib.c
-@@ -0,0 +1,1548 @@
+@@ -0,0 +1,1566 @@
 +/** @file
 +  MSI Mystic Light USB HID RGB Controller (1462:7d98) library for POST init
 +  and zero-flash-wear live LED preview inside BIOS Setup.
@@ -2753,6 +2978,7 @@ index 0000000000..f4a50062c0
 +#define SMBHSTDAT1                   0x06
 +#define I801_BYTE_DATA               (2U << 2)
 +#define I801_WORD_DATA               (3U << 2)
++#define SMBHSTCNT_KILL               (1U << 1)
 +#define SMBHSTCNT_START              (1U << 6)
 +#define SMBHSTSTS_BYTE_DONE          (1U << 7)
 +#define SMBHSTSTS_INUSE_STS          (1U << 6)
@@ -2945,6 +3171,7 @@ index 0000000000..f4a50062c0
 +STATIC BOOLEAN                  mFormOpenLoaded         = FALSE;
 +STATIC BOOLEAN                  mPreviewDirty           = FALSE;
 +STATIC BOOLEAN                  mNvramFlashPending      = FALSE;
++STATIC BOOLEAN                  mMcuRamDirtyUnpersisted = FALSE;
 +STATIC EFI_EVENT                mMysticReadyToBootEvent = NULL;
 +STATIC BOOLEAN                  mCommittedValid         = FALSE;
 +STATIC MYSTIC_LIGHT_CFG         mLastCommittedCfg;
@@ -3368,6 +3595,10 @@ index 0000000000..f4a50062c0
 +    gBS->Stall (2);
 +  }
 +
++  IoWrite8 (Base + SMBHSTCTL, (UINT8)(IoRead8 (Base + SMBHSTCTL) | SMBHSTCNT_KILL));
++  gBS->Stall (10);
++  IoWrite8 (Base + SMBHSTCTL, (UINT8)(IoRead8 (Base + SMBHSTCTL) & ~SMBHSTCNT_KILL));
++  IoWrite8 (Base + SMBHSTSTAT, 0xFF);
 +  return FALSE;
 +}
 +
@@ -3395,6 +3626,10 @@ index 0000000000..f4a50062c0
 +    gBS->Stall (2);
 +  }
 +
++  IoWrite8 (Base + SMBHSTCTL, (UINT8)(IoRead8 (Base + SMBHSTCTL) | SMBHSTCNT_KILL));
++  gBS->Stall (10);
++  IoWrite8 (Base + SMBHSTCTL, (UINT8)(IoRead8 (Base + SMBHSTCTL) & ~SMBHSTCNT_KILL));
++  IoWrite8 (Base + SMBHSTSTAT, 0xFF);
 +  return FALSE;
 +}
 +
@@ -3750,6 +3985,10 @@ index 0000000000..f4a50062c0
 +  UINT8          SavedHostc;
 +  UINTN          PciBase;
 +
++  if (!MysticBuildDramPlan (Cfg, &Plan)) {
++    return FALSE;
++  }
++
 +  SmbusBase = MysticGetPchSmbusIoBase ();
 +  if (SmbusBase == 0) {
 +    return FALSE;
@@ -3762,7 +4001,7 @@ index 0000000000..f4a50062c0
 +  }
 +
 +  MysticProbeDramRgb (SmbusBase);
-+  if ((mDramModuleCount == 0) || !MysticBuildDramPlan (Cfg, &Plan)) {
++  if (mDramModuleCount == 0) {
 +    if ((SavedHostc & 0x04U) != 0) {
 +      PciWrite8 (PciBase + 0x40, SavedHostc);
 +    }
@@ -3936,10 +4175,14 @@ index 0000000000..f4a50062c0
 +      CurValid = (!EFI_ERROR (Status) && (CurReport[0] == 0x52));
 +
 +      if (MysticBuildReport52 (Cfg, CurValid ? CurReport : NULL, Persist, TargetReport)) {
-+        if (!Persist || !CurValid ||
++        if (!Persist || !CurValid || mMcuRamDirtyUnpersisted ||
 +            (CompareMem (CurReport, TargetReport, MYSTIC_LIGHT_REPORT52_LEN - 1) != 0))
 +        {
 +          Status = MysticTransferFeature52 (UsbIo, IfDesc.InterfaceNumber, TRUE, TargetReport);
++          if (!EFI_ERROR (Status)) {
++            mMcuRamDirtyUnpersisted = (BOOLEAN)(!Persist);
++          }
++
 +          DEBUG ((
 +            DEBUG_INFO,
 +            "MysticLight: Feature 0x52 (Ctrl=%u Mode=%u Persist=%u): %r\n",
@@ -4720,7 +4963,7 @@ index d1a15df444..ae52a13d34 100644
  [Protocols]
    gEfiGenericMemTestProtocolGuid  ## CONSUMES
 diff --git i/UefiPayloadPkg/Library/PlatformBootManagerLib/PlatformConsole.c w/UefiPayloadPkg/Library/PlatformBootManagerLib/PlatformConsole.c
-index e92d12e991..cdf4c2e688 100644
+index e92d12e991..d6fc2e53cb 100644
 --- i/UefiPayloadPkg/Library/PlatformBootManagerLib/PlatformConsole.c
 +++ w/UefiPayloadPkg/Library/PlatformBootManagerLib/PlatformConsole.c
 @@ -9,6 +9,19 @@ SPDX-License-Identifier: BSD-2-Clause-Patent
@@ -4743,7 +4986,7 @@ index e92d12e991..cdf4c2e688 100644
  
  #define PCI_DEVICE_PATH_NODE(Func, Dev) \
    { \
-@@ -370,6 +383,396 @@ DetectAndPreparePlatformPciDevicePath (
+@@ -370,6 +383,371 @@ DetectAndPreparePlatformPciDevicePath (
    @retval EFI_STATUS - Callback function failed.
  
  **/
@@ -4951,25 +5194,53 @@ index e92d12e991..cdf4c2e688 100644
 +  BufferSize     = 0;
 +  AllocatedPages = 0;
 +  SplitBuffer    = 0;
-+  MapStatus      = PageTableMap (
-+                     &PageTable,
-+                     PagingMode,
-+                     NULL,
-+                     &BufferSize,
-+                     AlignedBase,
-+                     AlignedSize,
-+                     &MapAttribute,
-+                     &MapMask,
-+                     NULL
-+                     );
++  MapStatus      = RETURN_BUFFER_TOO_SMALL;
 +
-+  for (Attempt = 0; (MapStatus == RETURN_BUFFER_TOO_SMALL) && (Attempt < 3); Attempt++) {
++  for (Attempt = 0; Attempt < 4; Attempt++) {
++    IsModified     = FALSE;
++    InterruptState = SaveAndDisableInterrupts ();
++    Cr0            = AsmReadCr0 ();
++    if ((Cr0 & CR0_WP_BIT) != 0) {
++      AsmWriteCr0 (Cr0 & ~(UINTN)CR0_WP_BIT);
++    }
++
++    MapStatus = PageTableMap (
++                  &PageTable,
++                  PagingMode,
++                  (AllocatedPages > 0) ? (VOID *)(UINTN)SplitBuffer : NULL,
++                  &BufferSize,
++                  AlignedBase,
++                  AlignedSize,
++                  &MapAttribute,
++                  &MapMask,
++                  &IsModified
++                  );
++
++    if (!RETURN_ERROR (MapStatus) && IsModified) {
++      if ((PageTable & ~EFI_PAGE_MASK) != (AsmReadCr3 () & ~EFI_PAGE_MASK)) {
++        AsmWriteCr3 (PageTable);
++      } else {
++        CpuFlushTlb ();
++      }
++    }
++
++    if ((Cr0 & CR0_WP_BIT) != 0) {
++      AsmWriteCr0 (Cr0);
++    }
++
++    SetInterruptState (InterruptState);
++
++    if (MapStatus != RETURN_BUFFER_TOO_SMALL) {
++      break;
++    }
++
 +    if (AllocatedPages > 0) {
 +      gBS->FreePages (SplitBuffer, AllocatedPages);
 +      AllocatedPages = 0;
 +    }
 +
 +    AllocatedPages = EFI_SIZE_TO_PAGES (BufferSize);
++    BufferSize     = EFI_PAGES_TO_SIZE (AllocatedPages);
 +    AllocStatus    = gBS->AllocatePages (
 +                            AllocateAnyPages,
 +                            EfiBootServicesData,
@@ -4979,60 +5250,7 @@ index e92d12e991..cdf4c2e688 100644
 +    if (EFI_ERROR (AllocStatus)) {
 +      return RETURN_OUT_OF_RESOURCES;
 +    }
-+
-+    MapStatus = PageTableMap (
-+                  &PageTable,
-+                  PagingMode,
-+                  NULL,
-+                  &BufferSize,
-+                  AlignedBase,
-+                  AlignedSize,
-+                  &MapAttribute,
-+                  &MapMask,
-+                  NULL
-+                  );
-+    if (BufferSize <= EFI_PAGES_TO_SIZE (AllocatedPages)) {
-+      BufferSize = EFI_PAGES_TO_SIZE (AllocatedPages);
-+      break;
-+    }
 +  }
-+
-+  if (RETURN_ERROR (MapStatus) && (MapStatus != RETURN_BUFFER_TOO_SMALL)) {
-+    if (AllocatedPages > 0) {
-+      gBS->FreePages (SplitBuffer, AllocatedPages);
-+    }
-+
-+    return MapStatus;
-+  }
-+
-+  IsModified     = FALSE;
-+  InterruptState = SaveAndDisableInterrupts ();
-+  Cr0            = AsmReadCr0 ();
-+  if ((Cr0 & CR0_WP_BIT) != 0) {
-+    AsmWriteCr0 (Cr0 & ~(UINTN)CR0_WP_BIT);
-+  }
-+
-+  MapStatus = PageTableMap (
-+                &PageTable,
-+                PagingMode,
-+                (AllocatedPages > 0) ? (VOID *)(UINTN)SplitBuffer : NULL,
-+                &BufferSize,
-+                AlignedBase,
-+                AlignedSize,
-+                &MapAttribute,
-+                &MapMask,
-+                &IsModified
-+                );
-+
-+  if (!RETURN_ERROR (MapStatus) && IsModified) {
-+    CpuFlushTlb ();
-+  }
-+
-+  if ((Cr0 & CR0_WP_BIT) != 0) {
-+    AsmWriteCr0 (Cr0);
-+  }
-+
-+  SetInterruptState (InterruptState);
 +
 +  //
 +  // Keep SplitBuffer allocated on success because active page-table entries in
@@ -5140,7 +5358,7 @@ index e92d12e991..cdf4c2e688 100644
  EFI_STATUS
  EFIAPI
  AddDevicePathForOneSerialIoInstance (
-@@ -386,12 +789,29 @@ AddDevicePathForOneSerialIoInstance (
+@@ -386,12 +764,29 @@ AddDevicePathForOneSerialIoInstance (
                        &gEfiDevicePathProtocolGuid,
                        (VOID *)&DevicePath
                        );
@@ -5175,7 +5393,7 @@ index e92d12e991..cdf4c2e688 100644
  }
  
  /**
-@@ -476,4 +896,5 @@ PlatformConsoleInit (
+@@ -476,4 +871,5 @@ PlatformConsoleInit (
    // Do platform specific PCI Device check and add them to ConOut, ConIn, ErrOut
    //
    DetectAndPreparePlatformPciDevicePaths (FALSE);

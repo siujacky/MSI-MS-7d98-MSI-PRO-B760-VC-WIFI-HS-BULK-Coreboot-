@@ -23,6 +23,7 @@
 #include "oem_features.h"
 
 #define MS7D98_EC_BASE			0xa20
+#define IA32_THERM_STATUS_MSR		0x19c
 #define IA32_PACKAGE_THERM_STATUS_MSR	0x1b1
 #define MSR_ATOM_TURBO_RATIO_LIMIT	0x650
 #define MSR_ATOM_TURBO_RATIO_LIMIT_CORES 0x651
@@ -93,8 +94,10 @@ static void get_cpu_tjmax_and_dts(unsigned int *tjmax_out, unsigned int *throttl
 	const msr_t targ = rdmsr(MSR_TEMPERATURE_TARGET);
 	const unsigned int tjmax = ((targ.lo >> 16) & 0xffU) ? ((targ.lo >> 16) & 0xffU) : 100U;
 	const unsigned int tcc_off = (targ.lo >> 24) & 0x3fU;
-	const msr_t pkg_sts = rdmsr(IA32_PACKAGE_THERM_STATUS_MSR);
-	const unsigned int readout = (pkg_sts.lo >> 16) & 0x7fU;
+	msr_t sts = rdmsr(IA32_PACKAGE_THERM_STATUS_MSR);
+	if (!(sts.lo & BIT(31)))
+		sts = rdmsr(IA32_THERM_STATUS_MSR);
+	const unsigned int readout = (sts.lo & BIT(31)) ? ((sts.lo >> 16) & 0x7fU) : 0U;
 
 	*tjmax_out = tjmax;
 	*throttle_c_out = (tcc_off < tjmax) ? (tjmax - tcc_off) : tjmax;

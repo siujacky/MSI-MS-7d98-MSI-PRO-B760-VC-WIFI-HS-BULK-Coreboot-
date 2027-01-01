@@ -224,7 +224,7 @@ static void recovery_options(struct mem_options *o, enum mem_level level)
 		.max_freq = last_resort ? 3200 : 3600,
 		.safe_training = 1,
 		.sagv_off = 1,
-		.gear = last_resort ? 4 : 0,
+		.gear = last_resort ? 2 : 0,
 		.nmode = 2,
 		.no_power_down = 1,
 		.rmt = 0,
@@ -303,17 +303,18 @@ enum mem_level mem_options_apply(FSPM_UPD *mupd)
 	struct mem_options opts;
 
 	read_options(&opts);
+	const uint16_t hash = config_hash(&opts, m_cfg);
 
 	if (!get_uint_option("mem_recovery", 1)) {
 		if (!s3wake)
-			mem_recovery_clear();
+			attempt.retrain = mem_recovery_clear(hash);
 	} else if (s3wake) {
 		/* Resume with whatever the memory was trained with */
 		attempt.level = mem_recovery_level();
 	} else {
 		const bool rtc_lost = pmc_get_power_state()->gen_pmcon_b & RTC_BATTERY_DEAD;
 
-		attempt = mem_recovery_begin(config_hash(&opts, m_cfg), is_custom(&opts),
+		attempt = mem_recovery_begin(hash, is_custom(&opts),
 					     rtc_lost);
 	}
 

@@ -212,7 +212,7 @@ int main(void)
 	u = boot(0);
 	C(F(u).SpdProfileSelected == 2, "retry toggle tries XMP1 again");
 	u = boot(0); u = boot(0); u = boot(0); u = boot(0);
-	C(F(u).DdrFreqLimit == 3200 && F(u).GearRatio == 4 && !F(u).SaGv, "4 hangs: escalates to Last Resort 3200 Gear 4");
+	C(F(u).DdrFreqLimit == 3200 && F(u).GearRatio == 2 && !F(u).SaGv, "4 hangs: escalates to Last Resort 3200 Gear 2");
 	for (int i = 0; i < 300; i++) u = boot(0);
 	C(F(u).DdrFreqLimit == 3200, "300 more hangs saturate cleanly without wraparound");
 	mem_recovery_success();
@@ -335,10 +335,31 @@ int main(void)
 	C(last_boot_lvl == MEM_LEVEL_USER, "Adjusting pcore_max_ratio to 50x exits recovery cleanly");
 	mem_recovery_success();
 
+	/* Verify mem_recovery=0 still invalidates MrcFastBoot when memory settings change */
+	no = 0;
+	set("mem_recovery", 0);
+	u = boot(0);
+	C(!u.FspmArchUpd.NvsBufferPtr && !F(u).MrcFastBoot,
+	  "mem_recovery=0: initial boot after disabling recovery performs full training");
+	u = boot(0);
+	C(u.FspmArchUpd.NvsBufferPtr != 0 && F(u).MrcFastBoot == 1,
+	  "mem_recovery=0: unchanged config reuses MrcFastBoot cache");
+	set("mem_profile", 2);
+	u = boot(0);
+	C(!u.FspmArchUpd.NvsBufferPtr && !F(u).MrcFastBoot && F(u).SpdProfileSelected == 2,
+	  "mem_recovery=0: changing mem_profile to XMP1 forces full MRC retraining");
+	set("mem_recovery", 1);
+	u = boot(0);
+	C(u.FspmArchUpd.NvsBufferPtr != 0 && F(u).MrcFastBoot == 1 && last_boot_lvl == MEM_LEVEL_USER,
+	  "Re-enabling mem_recovery=1 preserves trained hash without false CMOS-loss fallback");
+	mem_recovery_success();
+
 	int untouched = 1;
 	for (int i = 0; i < 0xf0; i++)
 		untouched &= (orig[i] == cmos[i]);
-	C(untouched, "CMOS bytes 0x00..0xEF completely untouched");
+	for (int i = 0xfc; i < 0x100; i++)
+		untouched &= (orig[i] == cmos[i]);
+	C(untouched, "mem_state strictly confined to CMOS 0xF0..0xFB (0x00..0xEF & 0xFC..0xFF untouched)");
 
 	return fails;
 }
@@ -451,7 +472,7 @@ int main(void)
 	int same = 1;
 	for (int i = 0; i < 0xf0; i++)
 		same &= (orig[i] == cmos[i]);
-	C(same, "CMOS bytes 0x00..0xEF completely untouched");
+	C(same, "mem_state (0xF0..0xFB) + peg_state (0xFC..0xFF) leave CMOS 0x00..0xEF (incl. PTT 0xEC..0xEF) untouched");
 
 	return fails;
 }
@@ -626,8 +647,12 @@ int main(void)
 	  ac_ll == 110 && dc_ll == 110,
 	  "CPU Lite Load = Auto keeps Intel SKU AC/DC loadline untouched");
 	C(ms7d98_resolve_cpu_lite_load(9, 0, 0, false, 110, 110, &ac_ll, &dc_ll) &&
-	  ac_ll == 85 && dc_ll == 110,
-	  "CPU Lite Load = Mode 9 undervolts AC=0.85 mOhm while keeping RT3628AE DC=1.10 mOhm");
+	  ac_ll == 85 && dc_ll == 110 &&
+	  ms7d98_resolve_cpu_lite_load(9, 0, 0, false, 170, 170, &ac_ll, &dc_ll) &&
+	  ac_ll == 85 && dc_ll == 110 &&
+	  ms7d98_resolve_cpu_lite_load(12, 0, 0, false, 170, 170, &ac_ll, &dc_ll) &&
+	  ac_ll == 110 && dc_ll == 110,
+	  "CPU Lite Load = Modes 9 & 12 anchor DC=1.10 mOhm to RT3628AE VRM even if SKU default is 1.70 mOhm");
 	C(ms7d98_resolve_cpu_lite_load(18, 0, 0, false, 110, 110, &ac_ll, &dc_ll) &&
 	  ac_ll == 170 && dc_ll == 170,
 	  "CPU Lite Load = Mode 18 raises AC/DC to 1.70/1.70 mOhm");
@@ -924,6 +949,11 @@ int main(void)
 					   38, 24, 48, 0, out_r, out_c) &&
 	  out_r[0] == 38 && out_c[0] == 12 && out_r[1] == 0 && out_c[1] == 0,
 	  "Turbo Ratio Limit: caps live i7-14700F 12-E-core Atom bucket (MSR 0x650/0x651) from 42x to 38x");
+
+	C(!ms7d98_build_turbo_ratio_limits(0x000000000000001aULL, 0x0000000000000004ULL,
+					   30, 30, 62, 0, out_r, out_c) &&
+	  out_r[0] == 26,
+	  "Turbo Ratio Limit: low-fused locked SKU (26x < min_ratio 30x) never exceeds fused ceiling");
 
 	return fails;
 }

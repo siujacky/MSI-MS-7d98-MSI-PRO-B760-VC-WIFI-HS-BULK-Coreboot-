@@ -133,26 +133,37 @@ void mainboard_smi_sleep_finalize(u8 slp_typ)
 
 	/*
 	 * Configure PCH PM1_EN & GPE0_EN(GPE_STD) wake events (OEM 292_WakEvn):
-	 * Note that coreboot's S5 handler calls pmc_disable_all_gpe() before
-	 * mainboard_smi_sleep_finalize(), so re-enable PME_B0_EN (xHCI USB /
-	 * internal devices) and PME_EN | PCI_EXP_EN (RTL8125 LAN / PCIe slots)
-	 * here whenever enabled and not blocked by ErP Ready.
+	 * - On S4 hibernate entry, mirror S5's AFTERG3_EN power-failure latch and
+	 *   ErP GPE teardown before re-arming allowed wake masks.
+	 * - On S3 suspend-to-RAM, preserve OS-armed PME_B0_EN / PCIe wake GPEs
+	 *   when wake_on_usb / wake_on_lan are at default (Disabled) so OS
+	 *   keyboard/mouse wake from S3 works natively.
 	 */
+	if (slp_typ == ACPI_S4) {
+		const unsigned int ac_mode = get_uint_option(
+			"power_on_after_fail", CONFIG_MAINBOARD_POWER_FAILURE_STATE);
+		if (ac_mode == MS7D98_AC_LOSS_OFF || ac_mode == MS7D98_AC_LOSS_LAST_STATE)
+			pmc_set_power_failure_state(false);
+		if (erp_ready)
+			pmc_disable_all_gpe();
+	}
+
 	u16 pm1_en = pmc_read_pm1_enable();
 	uint32_t gpe_en = 0;
-	uint32_t gpe_dis = PME_B0_EN | PME_EN | PCI_EXP_EN;
+	uint32_t gpe_dis = entering_s4_s5 ? (PME_B0_EN | PME_EN | PCI_EXP_EN) : 0;
 
 	if (wm.enable_pcie_wake) {
 		pm1_en &= ~PCIEXPWAK_DIS;
 		gpe_en |= PME_EN | PCI_EXP_EN;
-	} else {
+	} else if (entering_s4_s5) {
 		pm1_en |= PCIEXPWAK_DIS;
 	}
 
 	if (wm.enable_pme_b0)
 		gpe_en |= PME_B0_EN;
 
-	pmc_disable_std_gpe(gpe_dis & ~gpe_en);
+	if (gpe_dis & ~gpe_en)
+		pmc_disable_std_gpe(gpe_dis & ~gpe_en);
 	if (gpe_en) {
 		outl(gpe_en, ACPI_BASE_ADDRESS + GPE0_STS(GPE_STD));
 		pmc_enable_std_gpe(gpe_en);

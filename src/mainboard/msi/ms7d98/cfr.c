@@ -843,7 +843,7 @@ static void mem_status_update(struct sm_object *new)
 		new->sm_comment.ui_name = "Status: RECOVERY, running at up to 3600 MT/s";
 		break;
 	case MEM_LEVEL_LAST_RESORT:
-		new->sm_comment.ui_name = "Status: RECOVERY, running at up to 3200 MT/s (Gear 4)";
+		new->sm_comment.ui_name = "Status: RECOVERY, running at up to 3200 MT/s (Gear 2)";
 		break;
 	default:
 		new->sm_comment.ui_name = "Status: using the settings below";

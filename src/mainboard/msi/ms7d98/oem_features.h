@@ -636,7 +636,7 @@ static inline bool ms7d98_resolve_cpu_lite_load(
 
 	if (mode >= 1 && mode <= 18) {
 		const uint16_t ac = mode_ac[mode];
-		const uint16_t base_dc = sku_dc ? sku_dc : 110;
+		const uint16_t base_dc = 110;
 		*out_ac = ac;
 		*out_dc = (ac > base_dc) ? ac : base_dc;
 		return true;
@@ -1356,10 +1356,12 @@ static inline bool ms7d98_build_turbo_ratio_limits(
 			allowed_max = (sum > max_ratio) ? max_ratio : (uint8_t)sum;
 		}
 
+		const uint8_t floor_ratio = (min_ratio < allowed_max) ? min_ratio :
+									allowed_max;
 		uint8_t desired = (target_ratio > allowed_max) ? allowed_max :
 								 (uint8_t)target_ratio;
-		if (desired < min_ratio)
-			desired = min_ratio;
+		if (desired < floor_ratio)
+			desired = floor_ratio;
 		if (desired > prev_ratio)
 			desired = prev_ratio;
 
