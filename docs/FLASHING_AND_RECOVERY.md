@@ -62,6 +62,13 @@ After reboot, verify all PCIe links, Above-4G GPU ReBAR, RAPL power limits, `cbm
 sudo ./tools/in_linux_postboot_check.sh
 ```
 
+You can also inspect or toggle BIOS Setup (`SMMSTORE` CFR) options — such as enabling the **`PCI_E1` PCIe 5.0 x16 (`32 GT/s`)** upgrade (`peg_gen5 = 1`) on PCIe 5.0 GPUs like RTX 5070/5080/5090 — directly from Linux:
+
+```bash
+sudo python3 tools/ms7d98_bios_config.py get peg_gen5
+sudo python3 tools/ms7d98_bios_config.py set peg_gen5 1
+```
+
 ---
 
 ## 3. Onboard 4-LED (`EZ Debug LED`) Hardware POST Milestones

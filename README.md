@@ -1,6 +1,12 @@
 # Coreboot + EDK2 UEFI Firmware for MSI PRO B760-VC WIFI HS BULK (`MS-7D98` v2.0, DDR5)
 
-Clean-room **coreboot (`26.12`) + EDK2 UEFI Payload (LVGL Graphical Mouse UI + Classic Serial/Text UI)** firmware port for the **MSI PRO B760-VC WIFI HS BULK (`MS-7D98` PCB Rev 2.0, DDR5)** desktop motherboard — featuring **`~3.1 s` warm POST**, **`0` `cbmem` / `dmesg` BIOS errors**, full OEM Click BIOS 5 hardware feature parity, Dual-GPU Above-4G Resizable BAR, integrated **Intel PTT (`fTPM 2.0`)**, dual-DIMM **`spd5118` DDR5 thermal sensors**, and native **Mystic Light USB (`1462:7d98`) + DDR5 DRAM SMBus RGB (`0x70..0x77` G.Skill Trident Z / Trident Z5 / ENE 6K5830)** control with real-time BIOS Setup preview.
+Clean-room **coreboot (`26.12`) + EDK2 UEFI Payload (LVGL Graphical Mouse UI + Classic Serial/Text UI)** firmware port for the **MSI PRO B760-VC WIFI HS BULK (`MS-7D98` PCB Rev 2.0, DDR5)** desktop motherboard — featuring **`~3.1–3.4 s` warm POST**, **unlocked `PCI_E1` PCIe 5.0 x16 (`32 GT/s` — free 2x bandwidth upgrade over stock MSI BIOS!)**, **`0` `cbmem` / `dmesg` / `AER` errors**, full OEM Click BIOS 5 hardware feature parity, Dual-GPU Above-4G Resizable BAR + SR-IOV, integrated **Intel PTT (`fTPM 2.0`)**, dual-DIMM **`spd5118` DDR5 thermal sensors**, and native **Mystic Light USB (`1462:7d98`) + DDR5 DRAM SMBus RGB (`0x70..0x77` G.Skill Trident Z / Trident Z5 / ENE 6K5830)** control with real-time BIOS Setup preview.
+
+> [!TIP]
+> **Free Hardware Upgrade Unlocked — Full PCIe 5.0 x16 (`32 GT/s`, ~63 GB/s Each Way) on `PCI_E1`!**
+> Stock MSI BIOS (`E7D98IMS.C31` / `C.70`) artificially locks the top CPU x16 slot (`PCI_E1`, `00:01.0` PEG010) to **PCIe 4.0 x16 (`16 GT/s`, ~31.5 GB/s)**, even though 12th/13th/14th-Gen Intel Alder Lake & Raptor Lake CPUs route 16 native PCIe 5.0 lanes directly from the CPU die and MSI's own `C.70` image ships Intel's `hsphy_gen5.bin` Gen 5 PHY firmware.
+> - **2x Host-to-GPU Bandwidth Unlocked:** Verified live on **`MS-7D98` v2.0 + `Intel Core i7-14700F` + `NVIDIA GeForce RTX 5070` (`01:00.0`, `16 GiB` ReBAR + SR-IOV) + `NVIDIA GeForce RTX 4060` (`04:00.0`, `8 GiB` ReBAR)** training cleanly at **`Speed 32GT/s, Width x16` (`PCIe Gen 5 x16`)** in **`3.43 s` POST** with **`0` PCIe AER correctable/uncorrectable/fatal errors** — doubling CPU-to-VRAM bandwidth for large LLM loading, `>12 GB` VRAM offloading, and multi-GPU tensor DMA!
+> - **Automatic Gen 4 Hardware Safety Net (`peg_speed.c`):** Ships at vendor-default `Gen4` out of the box. Enable **`PCI_E1 (x16 Slot) Maximum Speed -> Gen5, fall back to Gen4`** either in BIOS Setup (`System Configuration -> Performance`) or directly from Linux in `< 1 s` via `sudo python3 tools/ms7d98_bios_config.py set peg_gen5 1` — if a board or riser cable ever lacks `32 GT/s` signal margin, the CMOS watchdog (`0xFC..0xFF`) automatically falls back to safe **PCIe 4.0 (`16 GT/s`)** on the next boot without touching DDR5 settings or needing a CMOS reset.
 
 > [!CAUTION]
 > **1.8 V SPI Flash Hardware Warning (`Macronix MX25U25635F` / `Winbond W25Q256JWFQ`):**
@@ -10,7 +16,7 @@ Clean-room **coreboot (`26.12`) + EDK2 UEFI Payload (LVGL Graphical Mouse UI + C
 
 ## Live Hardware & Boot-Speed Benchmark
 
-Verified on live **MSI PRO B760-VC WIFI HS BULK (`MS-7D98` v2.0, DDR5)** silicon with **Intel Core i7-14700F** (20C/28T), **32 GiB Dual-Channel DDR5**, **NVIDIA GeForce RTX 4060** (8 GiB ReBAR @ `0x7c00000000`), **NVMe SSD**, **Realtek `RTL8125` 2.5GbE**, and **Realtek `RTL8852CE` Wi-Fi 6E**:
+Verified on two physical **MSI PRO B760-VC WIFI HS BULK (`MS-7D98` v2.0, DDR5)** systems — including a Dual-GPU production workstation with **Intel Core i7-14700F** (20C/28T), **32 GiB Dual-Channel DDR5**, **NVIDIA GeForce RTX 5070** (**PCIe 5.0 x16 `32 GT/s`**, `16 GiB` ReBAR @ `0x7800000000` + 64-bit SR-IOV VF BARs) + **NVIDIA GeForce RTX 4060** (PCIe 4.0 x4 `16 GT/s`, `8 GiB` ReBAR @ `0x7400000000`), **NVMe SSD**, **Realtek `RTL8125` 2.5GbE**, and **Realtek `RTL8852CE` Wi-Fi 6E**:
 
 | Benchmark Metric (`cbmem -t` & Wall-Clock SSH Reboot) | Unoptimized Baseline | Current `v11` (`main`) | Speedup |
 |---|---|---|---|
@@ -90,6 +96,23 @@ For subsequent updates from inside Linux (preserving trained DDR5 `RW_MRC_CACHE`
 
 ```bash
 sudo ./tools/ms7d98_mflash_and_erase.sh flash ms7d98_spliced_to_flash.rom
+```
+
+### 5. Toggle BIOS Setup Options Live from Linux (Including Free PCIe 5.0 x16 Upgrade!)
+
+Inspect or update any coreboot BIOS Setup (`SMMSTORE` CFR) setting directly from Linux without entering the BIOS UI during reboot:
+
+```bash
+# List all 169 active BIOS Setup options and their current values:
+sudo python3 tools/ms7d98_bios_config.py list
+
+# Enable the free PCIe 5.0 x16 (32 GT/s) upgrade on PCI_E1 (with automatic Gen4 fallback):
+sudo python3 tools/ms7d98_bios_config.py set peg_gen5 1
+sudo reboot
+
+# After reboot, verify 32GT/s x16 link speed and 0 PCIe AER errors:
+sudo lspci -s 01:00.0 -vv | grep -E "LnkSta:|UESta:|CESta:"
+cat /sys/bus/pci/devices/0000:00:01.0/aer_rootport_total_err_*
 ```
 
 See [`docs/FLASHING_AND_RECOVERY.md`](docs/FLASHING_AND_RECOVERY.md) for complete 1.8 V T48 `JTPM1` wiring, Winbond `W25Q256JW` / Macronix `MX25U25635F` auto-detection, 4-LED POST diagnostics, and recovery procedures, or paste [`docs/AI_T48_FLASHING_PROMPT.md`](docs/AI_T48_FLASHING_PROMPT.md) directly into an AI coding agent to run the T48 flash workflow safely.
