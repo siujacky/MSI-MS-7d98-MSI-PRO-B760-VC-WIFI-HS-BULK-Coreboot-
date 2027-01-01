@@ -114,6 +114,11 @@ static const struct sm_object hwm_board_temps = SM_DECLARE_COMMENT({
 	.ui_helptext	= "Live System, VRM/MOSFET, PCH Chipset, and Board Auxiliary thermistor readings.",
 }, WITH_CALLBACK(ms7d98_hwmon_board_temps_cb));
 
+static const struct sm_object hwm_ddr5_temps = SM_DECLARE_COMMENT({
+	.ui_name	= "DDR5 DIMM Temperatures",
+	.ui_helptext	= "Live JEDEC SPD5118 on-DIMM thermal sensor readings (0.25 C precision) over PCH SMBus 0x50..0x53.",
+}, WITH_CALLBACK(ms7d98_hwmon_ddr5_temps_cb));
+
 static const struct sm_object hwm_volt_core = SM_DECLARE_COMMENT({
 	.ui_name	= "Core & DRAM Voltages",
 	.ui_helptext	= "Live CPU Core (Vcore), System Agent (VCCSA), and DDR5 DRAM VDD rails.",
@@ -261,6 +266,7 @@ static struct sm_obj_form hardware_monitor = {
 	.obj_list = (const struct sm_object *[]) {
 		&hwm_cpu_temp,
 		&hwm_board_temps,
+		&hwm_ddr5_temps,
 		&hwm_volt_core,
 		&hwm_volt_psu,
 		&hwm_fan_cpu,
@@ -484,7 +490,7 @@ static const struct sm_object active_e_cores = SM_DECLARE_ENUM({
 	.opt_name	= "active_e_cores",
 	.ui_name	= "Active Efficient Cores (E-Cores)",
 	.ui_helptext	= "Number of enabled Efficient Atom cores. Select 0 to run in pure"
-			  " homogeneous P-core mode (useful for legacy games or AVX-512/RT pinning).",
+			  " homogeneous P-core mode (MSI Legacy Game Compatibility Mode / AVX-512 / RT pinning).",
 	.default_value	= 0xff,
 	.values		= (const struct sm_enum_value[]) {
 		{ "All E-Cores (Default)", 0xff },
@@ -492,15 +498,118 @@ static const struct sm_object active_e_cores = SM_DECLARE_ENUM({
 		{ "4 E-Cores", 4 },
 		{ "2 E-Cores", 2 },
 		{ "1 E-Core", 1 },
-		{ "0 (Disable All E-Cores)", 0 },
+		{ "0 (Disable All E-Cores / Legacy Game Mode)", 0 },
 		SM_ENUM_VALUE_END
 	},
+});
+
+static const struct sm_object pcore_max_ratio = SM_DECLARE_NUMBER({
+	.opt_name	= "pcore_max_ratio",
+	.ui_name	= "P-Core Max Turbo Ratio Limit (0 = Auto)",
+	.ui_helptext	= "Caps or overrides maximum P-core Turbo multiplier in 100 MHz steps"
+			  " (30 - 62, 0 = Auto). Lowering works on all CPUs (e.g. 50 = 5.0 GHz cap"
+			  " on i7-14700F for cool/quiet operation); raising above fused max applies"
+			  " on unlocked -K CPUs. Protected by the 2-boot CMOS watchdog.",
+	.default_value	= 0,
+	.min		= 0,
+	.max		= 62,
+	.step		= 1,
+});
+
+static const struct sm_object ecore_max_ratio = SM_DECLARE_NUMBER({
+	.opt_name	= "ecore_max_ratio",
+	.ui_name	= "E-Core Max Turbo Ratio Limit (0 = Auto)",
+	.ui_helptext	= "Caps or overrides maximum E-core Turbo multiplier in 100 MHz steps"
+			  " (24 - 48, 0 = Auto, e.g. 38 = 3.8 GHz cap). Protected by the 2-boot"
+			  " CMOS watchdog.",
+	.default_value	= 0,
+	.min		= 0,
+	.max		= 48,
+	.step		= 1,
+});
+
+static const struct sm_object ring_down_bin = SM_DECLARE_BOOL({
+	.opt_name	= "ring_down_bin",
+	.ui_name	= "Ring / LLC Cache Auto Down-Bin",
+	.ui_helptext	= "Ensure Uncore Ring / L3 Cache ratio automatically steps below P-core"
+			  " ratio for stability (Intel & MSI Default: Enabled).",
+	.default_value	= true,
+});
+
+static const struct sm_object max_ring_ratio = SM_DECLARE_NUMBER({
+	.opt_name	= "max_ring_ratio",
+	.ui_name	= "Max Ring / LLC Cache Ratio Limit (0 = Auto)",
+	.ui_helptext	= "Optional ceiling on Uncore Ring / L3 Cache multiplier in 100 MHz steps"
+			  " (30 - 54, 0 = Auto). Protected by the 2-boot CMOS watchdog.",
+	.default_value	= 0,
+	.min		= 0,
+	.max		= 54,
+	.step		= 1,
 });
 
 static const struct sm_object turbo_mode = SM_DECLARE_BOOL({
 	.opt_name	= "turbo_mode",
 	.ui_name	= "Intel Turbo Boost Technology",
 	.ui_helptext	= "Allow CPU cores to boost above base frequency within thermal and PL1/PL2 limits.",
+	.default_value	= true,
+});
+
+static const struct sm_object itbm_enable = SM_DECLARE_BOOL({
+	.opt_name	= "itbm_enable",
+	.ui_name	= "Intel Turbo Boost Max Technology 3.0 (ITBM)",
+	.ui_helptext	= "Allow favored P-cores to boost to peak 1-2 core frequencies. Disable"
+			  " for uniform all-core boost behavior without single-core VID spikes.",
+	.default_value	= true,
+}, WITH_DEP_VALUES(&turbo_mode, 1));
+
+static const struct sm_object tvb_ratio_clipping = SM_DECLARE_BOOL({
+	.opt_name	= "tvb_ratio_clipping",
+	.ui_name	= "Thermal Velocity Boost (TVB) Ratio Clipping",
+	.ui_helptext	= "Automatically clip peak turbo bins above high package temperature thresholds"
+			  " on TVB-capable processors.",
+	.default_value	= false,
+}, WITH_DEP_VALUES(&turbo_mode, 1));
+
+static const struct sm_object tvb_voltage_opt = SM_DECLARE_BOOL({
+	.opt_name	= "tvb_voltage_opt",
+	.ui_name	= "Thermal Velocity Boost (TVB) Voltage Optimization",
+	.ui_helptext	= "Scale Vcore guardband dynamically with CPU temperature (Intel Default: Enabled).",
+	.default_value	= true,
+});
+
+static const struct sm_object avx_enable = SM_DECLARE_BOOL({
+	.opt_name	= "avx_enable",
+	.ui_name	= "Intel AVX / AVX2 Instructions (Pure P-Core Mode)",
+	.ui_helptext	= "Enable or disable AVX/AVX2 vector instructions (Intel hardware only"
+			  " permits disabling AVX when Active E-Cores is set to 0).",
+	.default_value	= true,
+}, WITH_DEP_VALUES(&active_e_cores, 0));
+
+static const struct sm_object avx2_ratio_offset = SM_DECLARE_NUMBER({
+	.opt_name	= "avx2_ratio_offset",
+	.ui_name	= "AVX2 Negative Ratio Offset (0 = None)",
+	.ui_helptext	= "Down-bin CPU multiplier by 0 - 15x (0 - 1500 MHz) during heavy AVX2"
+			  " vector workloads to reduce peak current and heat. Protected by the"
+			  " 2-boot CMOS watchdog.",
+	.default_value	= 0,
+	.min		= 0,
+	.max		= 15,
+	.step		= 1,
+});
+
+static const struct sm_object hw_prefetcher = SM_DECLARE_BOOL({
+	.opt_name	= "hw_prefetcher",
+	.ui_name	= "CPU L2 Hardware Prefetcher (Streamer)",
+	.ui_helptext	= "Prefetch sequential streams of instructions and data into L2 cache"
+			  " (MSR 0x1A4 bit 0). Keep Enabled unless tuning deterministic RT workloads.",
+	.default_value	= true,
+});
+
+static const struct sm_object adj_cache_prefetch = SM_DECLARE_BOOL({
+	.opt_name	= "adj_cache_prefetch",
+	.ui_name	= "CPU Adjacent Cache Line Prefetch",
+	.ui_helptext	= "Fetch the paired 64-byte cache line forming a 128-byte sector on cache"
+			  " misses (MSR 0x1A4 bit 1). Disable only for sparse random-access workloads.",
 	.default_value	= true,
 });
 
@@ -693,10 +802,21 @@ static struct sm_obj_form performance = {
 		&vr_acoustic_mode,
 		&active_p_cores,
 		&active_e_cores,
+		&pcore_max_ratio,
+		&ecore_max_ratio,
+		&ring_down_bin,
+		&max_ring_ratio,
 		&hyper_threading,
 		&turbo_mode,
+		&itbm_enable,
+		&tvb_ratio_clipping,
+		&tvb_voltage_opt,
 		&energy_efficient_turbo,
 		&eist_hwp,
+		&avx_enable,
+		&avx2_ratio_offset,
+		&hw_prefetcher,
+		&adj_cache_prefetch,
 		&cpu_cstates,
 		&cpu_c1e,
 		&pkg_cstate_limit,
@@ -2087,6 +2207,22 @@ static const struct sm_object cpu_vmx = SM_DECLARE_BOOL({
 	.default_value	= true,
 });
 
+static const struct sm_object cpu_aes = SM_DECLARE_BOOL({
+	.opt_name	= "cpu_aes",
+	.ui_name	= "CPU AES-NI Hardware Encryption",
+	.ui_helptext	= "Enable Intel AES-NI hardware cryptographic acceleration instructions.",
+	.default_value	= true,
+});
+
+static const struct sm_object cfg_lock = SM_DECLARE_BOOL({
+	.opt_name	= "cfg_lock",
+	.ui_name	= "CFG Lock (MSR 0xE2 Package C-State Lock)",
+	.ui_helptext	= "Lock MSR_PKG_CST_CONFIG_CONTROL (0xE2 bit 15) before OS handoff (Intel/MSI"
+			  " Default: Enabled). Disable to leave MSR 0xE2 unlocked for OS power"
+			  " management, VFIO, or OpenCore/macOS kernels.",
+	.default_value	= true,
+});
+
 static const struct sm_object spd_write_disable = SM_DECLARE_BOOL({
 	.opt_name	= "spd_write_disable",
 	.ui_name	= "SMBus DDR5 SPD Write Lockdown",
@@ -2103,7 +2239,9 @@ static struct sm_obj_form security = {
 	.obj_list = (const struct sm_object *[]) {
 		&tpm_mode,
 		&cpu_vmx,
+		&cpu_aes,
 		&intel_tme,
+		&cfg_lock,
 		&spi_bios_lock,
 		&spd_write_disable,
 		&chassis_status,

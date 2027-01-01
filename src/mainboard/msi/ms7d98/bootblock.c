@@ -21,7 +21,7 @@
 #define EC_DEV PNP_DEV(0x4e, NCT6687D_EC)
 #define EC_IO_BASE 0xa20
 
-static __attribute__((noinline)) void configure_jcom1_serial_mode(void)
+static void configure_jcom1_serial_mode(void)
 {
 	const unsigned int mode = get_uint_option("edk2_serial_console", 0);
 	const uint8_t scr = (mode == 1) ? 0x51 : ((mode == 2) ? 0x52 : 0x50);

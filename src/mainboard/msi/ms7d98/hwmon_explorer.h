@@ -4,10 +4,14 @@
 #define MSI_MS7D98_HWMON_EXPLORER_H
 
 #include <drivers/option/cfr_frontend.h>
+#include <types.h>
 
-/* Live Hardware Monitor callbacks (NCT6687D-W EC @ 0xa20 + CPU MSRs) */
+uint16_t ms7d98_get_smbus_io_base(void);
+
+/* Live Hardware Monitor callbacks (NCT6687D-W EC @ 0xa20 + CPU MSRs + DDR5 SPD5118) */
 void ms7d98_hwmon_cpu_temp_cb(struct sm_object *new);
 void ms7d98_hwmon_board_temps_cb(struct sm_object *new);
+void ms7d98_hwmon_ddr5_temps_cb(struct sm_object *new);
 void ms7d98_hwmon_volt_core_cb(struct sm_object *new);
 void ms7d98_hwmon_volt_psu_cb(struct sm_object *new);
 void ms7d98_hwmon_fan_cpu_pump_cb(struct sm_object *new);

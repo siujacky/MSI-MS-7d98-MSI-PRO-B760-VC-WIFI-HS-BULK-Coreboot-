@@ -17,11 +17,12 @@ jobs:
         run: |
           ! git ls-files | grep -iE '\.(rom|bin|efi|vbt|key|pem)$'
 
-      - name: Run 79 Host C Firmware Unit Tests (Layer 4)
+      - name: Run Host C Firmware Unit Tests (Layer 4)
         run: bash tests/run_unit_tests.sh
 
-      - name: Syntax-check Python verification and extraction tools
+      - name: Syntax-check Bash and Python tools and verifiers
         run: |
+          bash -n tests/*.sh tools/*.sh
           python3 -m py_compile \
             tools/extract_blobs_from_msi_c70.py \
             tools/assemble_image.py \

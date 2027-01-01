@@ -32,7 +32,7 @@ SPLICER = next(
     ),
     os.path.join(ROOT, "tools", "assemble_image.py"),
 )
-BACKUP_DIR = os.environ.get("MS7D98_BACKUP_DIR", os.path.join(ROOT, "backup"))
+BACKUP_DIR = os.environ.get("MS7D98_BACKUP_DIR", os.path.join(os.path.dirname(ROOT), "backup"))
 
 
 def check(results, name, ok, detail=""):

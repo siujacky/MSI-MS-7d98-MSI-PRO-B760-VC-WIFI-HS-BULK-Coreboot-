@@ -1,8 +1,10 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 
 #include <console/console.h>
+#include <cpu/x86/msr.h>
 #include <delay.h>
 #include <gpio.h>
+#include <intelblocks/msr.h>
 #include <option.h>
 #include <soc/meminit.h>
 #include <soc/romstage.h>
@@ -41,7 +43,6 @@ static const struct mb_cfg ddr5_mem_config = {
  *   Channel 0 (DIMMA1/DIMMA2): 0x50 / 0x51 (live populated A2 at 0x51)
  *   Channel 1 (DIMMB1/DIMMB2): 0x52 / 0x53 (live populated B2 at 0x53)
  */
-bool mainboard_dimm_slot_exists(uint8_t ctrlr, uint8_t channel, uint8_t dimm);
 bool mainboard_dimm_slot_exists(uint8_t ctrlr, uint8_t channel, uint8_t dimm)
 {
 	return ctrlr < 2 && channel == 0 && dimm < 2;
@@ -112,9 +113,8 @@ static void reset_onboard_pcie_devices(FSP_M_CONFIG *m_cfg)
 		mdelay(50);
 }
 
-static void apply_premem_cpu_and_vr_options(FSP_M_CONFIG *m_cfg)
+static void apply_premem_cpu_and_vr_options(FSP_M_CONFIG *m_cfg, bool in_recovery)
 {
-	const bool in_recovery = mem_recovery_level() != MEM_LEVEL_USER;
 
 	/* Intel VMX (VT-x) hardware virtualization */
 	m_cfg->VmxEnable = get_uint_option("cpu_vmx", 1) ? 1 : 0;
@@ -129,6 +129,11 @@ static void apply_premem_cpu_and_vr_options(FSP_M_CONFIG *m_cfg)
 
 	if (!get_uint_option("cpu_cstates", 1))
 		m_cfg->EnableC6Dram = 0;
+
+	/* Ring Down-Bin & Thermal Velocity Boost (TVB) policy */
+	m_cfg->RingDownBin = get_uint_option("ring_down_bin", 1) ? 1 : 0;
+	m_cfg->TvbRatioClipping = get_uint_option("tvb_ratio_clipping", 0) ? 1 : 0;
+	m_cfg->TvbVoltageOptimization = get_uint_option("tvb_voltage_opt", 1) ? 1 : 0;
 
 	if (in_recovery) {
 		printk(BIOS_WARNING,
@@ -148,6 +153,41 @@ static void apply_premem_cpu_and_vr_options(FSP_M_CONFIG *m_cfg)
 	if (e_cores != 0xffU) {
 		m_cfg->ActiveSmallCoreCount = e_cores;
 		printk(BIOS_INFO, "CPU: Limiting active E-cores to %u\n", e_cores);
+	}
+
+	/* AVX2 negative ratio down-bin offset (1..15 bins below active P-core ratio) */
+	const unsigned int avx2_off = get_uint_option("avx2_ratio_offset", 0);
+	if (avx2_off >= 1 && avx2_off <= 15) {
+		m_cfg->OcSupport = 1;
+		m_cfg->Avx2RatioOffset = (uint8_t)avx2_off;
+		printk(BIOS_INFO, "CPU: Requested AVX2 negative ratio offset -%ux\n", avx2_off);
+	}
+
+	/*
+	 * On unlocked / partially-unlocked CPUs (MSR_FLEX_RATIO[19:17] OC_BINS > 0),
+	 * raise pre-mem OC mailbox ratio ceilings when requested in Setup.
+	 * Ratio capping below fused max is applied post-mem in FSP-S TurboRatioLimit*.
+	 */
+	const uint8_t oc_bins = (uint8_t)((rdmsr(MSR_FLEX_RATIO).lo >> 17) & 0x07U);
+	if (oc_bins > 0) {
+		const unsigned int p_max = get_uint_option("pcore_max_ratio", 0);
+		const uint8_t fused_p1c = (uint8_t)(rdmsr(MSR_TURBO_RATIO_LIMIT).lo & 0xffU);
+		if (p_max >= 30 && p_max <= 62 && p_max > fused_p1c) {
+			m_cfg->OcSupport = 1;
+			m_cfg->CoreMaxOcRatio = (uint8_t)p_max;
+			m_cfg->PerCoreRatioOverride = 1;
+			for (size_t i = 0; i < ARRAY_SIZE(m_cfg->PerCoreRatio); i++)
+				m_cfg->PerCoreRatio[i] = (uint8_t)p_max;
+			printk(BIOS_INFO, "CPU: Unlocked P-Core OC Max Ratio -> %ux\n", p_max);
+		}
+
+		const unsigned int e_max = get_uint_option("ecore_max_ratio", 0);
+		if (e_cores != 0 && e_max >= 24 && e_max <= 48) {
+			m_cfg->OcSupport = 1;
+			for (size_t i = 0; i < ARRAY_SIZE(m_cfg->AtomClusterRatio); i++)
+				m_cfg->AtomClusterRatio[i] = (uint8_t)e_max;
+			printk(BIOS_INFO, "CPU: Unlocked E-Core Cluster Ratio -> %ux\n", e_max);
+		}
 	}
 
 	/* IA CEP: 0 = Auto (Intel Default), 1 = Enabled, 2 = Disabled */
@@ -246,24 +286,6 @@ void mainboard_memory_init_params(FSPM_UPD *mupd)
 
 	memcfg_init(mupd, &ddr5_mem_config, &spd_info, false);
 	/* mem_options_apply updates the unified CMOS watchdog state for RAM & CPU/VR OC */
-	mem_options_apply(mupd);
-	apply_premem_cpu_and_vr_options(&mupd->FspmConfig);
-
-	if (CONFIG(MS7D98_BRINGUP_FORCE_DDR5_SAFE)) {
-		printk(BIOS_INFO, "MS-7D98: forcing conservative DDR5-3600 SaGv-off 2N profile\n");
-		mupd->FspmConfig.DdrFreqLimit = 3600;
-		mupd->FspmConfig.DdrSpeedControl = 1;
-		mupd->FspmConfig.MrcSafeConfig = 1;
-		mupd->FspmConfig.SafeMode = 1;
-		mupd->FspmConfig.SaGv = 0;
-		mupd->FspmConfig.NModeSupport = 2;
-		mupd->FspmConfig.PowerDownMode = 0;
-	}
-
-	if (CONFIG(MS7D98_BRINGUP_FORCE_PCIE_GEN3)) {
-		printk(BIOS_INFO, "MS-7D98: capping DMI and CPU PEG slots at PCIe Gen3\n");
-		mupd->FspmConfig.DmiMaxLinkSpeed = 3;
-		mupd->FspmConfig.CpuPcieRpPcieSpeed[0] = 3;
-		mupd->FspmConfig.CpuPcieRpPcieSpeed[1] = 3;
-	}
+	const enum mem_level mem_lvl = mem_options_apply(mupd);
+	apply_premem_cpu_and_vr_options(&mupd->FspmConfig, mem_lvl != MEM_LEVEL_USER);
 }

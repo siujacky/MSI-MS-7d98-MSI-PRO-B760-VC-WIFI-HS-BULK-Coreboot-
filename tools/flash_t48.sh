@@ -255,11 +255,8 @@ case "$MODE" in
     SPLICED_OUT="${BACKUP_DIR}/spliced_coreboot_to_flash_${TS}.rom"
     if python3 -I -c 'import sys; d=open(sys.argv[1],"rb").read(); sys.exit(0 if b"$MSESGN$E7D98IMS." in d[0x1000000:] else 1)' "$DUMP1"; then
       log "Stock MSI BIOS detected on chip — splicing coreboot SI_BIOS onto your chip's exact 0x0..0xffffff..."
-      LIVE_ARGS=()
       if [[ -f "$LIVE_REF_BIOS" ]]; then
-        if python3 -I "${KIT_DIR}/assemble_image.py" --coreboot "$DEFAULT_COREBOOT" --live-bios "$LIVE_REF_BIOS" --out "$SPLICED_OUT" "$DUMP1" "$DUMP2"; then
-          LIVE_ARGS=("--live-bios" "$LIVE_REF_BIOS")
-        else
+        if ! python3 -I "${KIT_DIR}/assemble_image.py" --coreboot "$DEFAULT_COREBOOT" --live-bios "$LIVE_REF_BIOS" --out "$SPLICED_OUT" "$DUMP1" "$DUMP2"; then
           warn "Live Linux C.31 cross-check differed (BIOS may have been updated); splicing without --live-bios..."
           python3 -I "${KIT_DIR}/assemble_image.py" --coreboot "$DEFAULT_COREBOOT" --out "$SPLICED_OUT" "$DUMP1" "$DUMP2"
         fi

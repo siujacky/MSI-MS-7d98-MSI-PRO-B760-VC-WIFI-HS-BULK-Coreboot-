@@ -87,6 +87,7 @@ static uint32_t get_ranged(const char *name, uint32_t min, uint32_t max)
 static uint32_t read_cpu_oc_watchdog_tag(void)
 {
 	const uint32_t lite = get_uint_option("cpu_lite_load", 0);
+	const uint32_t active_e = get_uint_option("active_e_cores", 0xff);
 	const uint32_t vals[] = {
 		lite,
 		(lite == MS7D98_LITE_LOAD_CUSTOM) ? get_uint_option("cpu_ac_loadline", 0) : 0U,
@@ -96,8 +97,11 @@ static uint32_t read_cpu_oc_watchdog_tag(void)
 		!get_uint_option("cpu_uvp", 1),
 		get_uint_option("cpu_vr_vlimit_mv", 0),
 		get_uint_option("active_p_cores", 0),
-		get_uint_option("active_e_cores", 0xff) != 0xff ?
-			(get_uint_option("active_e_cores", 0xff) + 1U) : 0U,
+		(active_e != 0xffU) ? (active_e + 1U) : 0U,
+		get_ranged("pcore_max_ratio", 30, 62),
+		get_ranged("ecore_max_ratio", 24, 48),
+		get_ranged("max_ring_ratio", 30, 54),
+		get_ranged("avx2_ratio_offset", 1, 15),
 	};
 	bool any = false;
 
@@ -285,7 +289,7 @@ static void fill_upds(FSP_M_CONFIG *m_cfg, const struct mem_options *o)
 	m_cfg->tWTR_S = o->twtr_s;
 }
 
-void mem_options_apply(FSPM_UPD *mupd)
+enum mem_level mem_options_apply(FSPM_UPD *mupd)
 {
 	static const char *const level_names[] = {
 		[MEM_LEVEL_USER] = "setup menu",
@@ -332,4 +336,5 @@ void mem_options_apply(FSPM_UPD *mupd)
 	       m_cfg->VddVoltage, m_cfg->VddqVoltage, m_cfg->VppVoltage,
 	       m_cfg->RMT, m_cfg->TrainTrace,
 	       arch_upd->NvsBufferPtr ? "" : ", full training");
+	return attempt.level;
 }

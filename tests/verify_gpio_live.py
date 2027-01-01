@@ -19,6 +19,7 @@ PINCTRL = next(
             os.path.join(ROOT, "docs", "hwdump", "pinctrl-pins.txt"),
             os.path.join(ROOT, "hwdump", "pinctrl-pins.txt"),
             os.path.join(ROOT, "source_and_verification", "hwdump", "pinctrl-pins.txt"),
+            os.path.join(os.path.dirname(ROOT), "hwdump", "pinctrl-pins.txt"),
         )
         if os.path.exists(p)
     ),

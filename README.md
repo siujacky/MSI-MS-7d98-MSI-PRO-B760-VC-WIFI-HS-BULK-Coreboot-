@@ -10,7 +10,7 @@ Clean-room **coreboot (`26.12`) + EDK2 UEFI Payload (LVGL Graphical Mouse UI + C
 
 ## Live Hardware & Boot-Speed Benchmark
 
-Verified on live **MSI PRO B760-VC WIFI HS BULK (`MS-7D98` v2.0, DDR5)** silicon with **Intel Core i7-14700KF** (20C/28T), **32 GiB Dual-Channel DDR5**, **NVIDIA GeForce RTX 4060** (8 GiB ReBAR @ `0x7c00000000`), **NVMe SSD**, **Realtek `RTL8125` 2.5GbE**, and **Realtek `RTL8852CE` Wi-Fi 6E**:
+Verified on live **MSI PRO B760-VC WIFI HS BULK (`MS-7D98` v2.0, DDR5)** silicon with **Intel Core i7-14700F** (20C/28T), **32 GiB Dual-Channel DDR5**, **NVIDIA GeForce RTX 4060** (8 GiB ReBAR @ `0x7c00000000`), **NVMe SSD**, **Realtek `RTL8125` 2.5GbE**, and **Realtek `RTL8852CE` Wi-Fi 6E**:
 
 | Benchmark Metric (`cbmem -t` & Wall-Clock SSH Reboot) | Unoptimized Baseline | Current `v11` (`main`) | Speedup |
 |---|---|---|---|
@@ -28,20 +28,21 @@ Verified on live **MSI PRO B760-VC WIFI HS BULK (`MS-7D98` v2.0, DDR5)** silicon
 
 ## Feature Matrix (`v11` Production Firmware)
 
-All 10 hardware configuration pages appear **directly under `System Configuration`** (no double-nested wrapper menus):
+All hardware configuration pages appear **directly under `System Configuration`** (no double-nested wrapper menus; accessible at POST via **`DEL`**, **`F2`**, **`F11`**, **`ESC`**, or **`Down`**):
 
 | `System Configuration` Page | Key Features |
 |---|---|
-| **`Board Explorer & Memory-Z`** | Live CPU brand/CPUID/microcode/RAPL PL1/PL2, Dual-Channel DDR5 summary + per-DIMM `DIMMA1/A2/B1/B2` SPD readout, **live SMBus DRAM RGB module detection (`0x70..0x77`)**, live PCIe link speed/width on `PCI_E1`, `M2_1`, `M2_2`, `PCI_E2..5`, `2.5GbE`, `M2_3` Wi-Fi, HDA Audio, TPM (`PTT 2.0` / `dTPM 2.0`), ReBAR cap, VMD, and `SATA5..8` |
-| **`Hardware Monitor`** | Live CPU DTS & PECI temperatures + TjMax, System/VRM/PCH/Aux sensors, calibrated `Vcore` / `VCCSA` / `DRAM VDD` / `+12V` / `+5V` / `+3.3V` rails, live RPM & PWM % across `CPU_FAN1`, `PUMP_FAN1`, `SYS_FAN1..5`, preset & custom 4-point Smart Fan IV curves |
-| **`Performance`** | `CPU Cooler Tuning` (`Boxed 65W`, `Tower Air 253W`, `Water 4095W`, `Custom PL1/PL2`), **`CPU Lite Load`** (Modes `1–18` + Custom AC/DC mOhm Loadline), `IA CEP`, `UVP`, Core/E-Core VF voltage offset (`-150..+50 mV`), `Active P/E-Cores`, `Turbo`, `Energy Efficient Turbo`, `EIST/HWP`, `C-States`, `TCC` limit (`70–100 C`), **runtime `PCIe Resizable BAR` (`Auto 32G` / `16G` / `8G` / `Disabled`)**, `PCI_E1` Gen5 trial with automatic Gen4 fallback, per-slot `PCI_E3` / `M2_1` / `M2_2` Gen1..Gen4 speed caps, `PCIe ASPM` |
+| **`Board Explorer & Memory-Z`** | Live CPU brand/CPUID/microcode, **P-Turbo & E-Turbo multipliers**, RAPL PL1/PL2, Dual-Channel DDR5 summary + per-DIMM `DIMMA1/A2/B1/B2` SPD & **live `SPD5118` temperature readout**, **live SMBus DRAM RGB module detection (`0x70..0x77`)**, live PCIe link speed/width on `PCI_E1`, `M2_1`, `M2_2`, `PCI_E2..5`, `2.5GbE`, `M2_3` Wi-Fi, HDA Audio, TPM (`PTT 2.0` / `dTPM 2.0`), ReBAR cap, VMD, and `SATA5..8` |
+| **`Hardware Monitor`** | Live CPU DTS & PECI temperatures + TjMax, System/VRM/PCH/Aux sensors, **live JEDEC `SPD5118` DDR5 DIMM temperatures (`0.25 C` precision)**, calibrated `Vcore` / `VCCSA` / `DRAM VDD` / `+12V` / `+5V` / `+3.3V` rails, live RPM & PWM % across `CPU_FAN1`, `PUMP_FAN1`, `SYS_FAN1..5`, preset & custom 4-point Smart Fan IV curves |
+| **`Performance`** | `CPU Cooler Tuning` (`Boxed 65W`, `Tower Air 253W`, `Water 4095W`, `Custom PL1/PL2`), **`CPU Lite Load`** (Modes `1–18` + Custom AC/DC mOhm Loadline), `IA CEP`, `UVP`, Core/E-Core VF voltage offset (`-150..+50 mV`), `Active P/E-Cores`, **`P-Core` / `E-Core` / `Ring` Max Ratio Limits**, `Ring Down-Bin`, `Turbo`, **`ITBM 3.0`**, **`TVB` Ratio Clipping & Voltage Opt**, **`AVX/AVX2` & `AVX2 Ratio Offset`**, **`L2 Hardware` & `Adjacent Cache Line` Prefetchers (`MSR 0x1A4`)**, `Energy Efficient Turbo`, `EIST/HWP`, `C-States`, `TCC` limit (`70–100 C`), **runtime `PCIe Resizable BAR` (`Auto 32G` / `16G` / `8G` / `Disabled`)**, `PCI_E1` Gen5 trial with automatic Gen4 fallback, per-slot `PCI_E3` / `M2_1` / `M2_2` Gen1..Gen4 speed caps, `PCIe ASPM` |
 | **`Memory`** | XMP 3.0 Profile 1/2, **9 `"Memory Try It!"` DDR5 presets** (`DDR5-4800` .. `DDR5-6400`), custom primary & secondary sub-timings (`tCL`, `tRCD/tRP`, `tRAS`, `tRFCpb/2/4`, `tREFI`, `tCWL`, `tFAW`, `tRRD_L/S`, `tWTR_L/S`, `tRTP`, `tWR`), `VDD`/`VDDQ`/`VPP` voltage tuning, 2-boot CMOS watchdog recovery to safe DDR5-3600 |
 | **`Devices & LEDs`** | Onboard `RTL8125` 2.5GbE toggle + opt-in UEFI IPv4/IPv6 PXE & HTTP Boot (always-ready `iPXE` included), 4-mode `RTL8852CE` Wi-Fi/Bluetooth control, HDA Audio, SATA, Hot-Plug & `SATA ALPM`, opt-in `Intel VMD RAID (00:0e.0)`, `JFP1` Power LED behavior, `EZ Debug LEDs`, POST beep |
 | **`Mystic Light RGB`** | Zero-flash-wear **live LED preview while editing** across **both onboard Mystic Light (`1462:7d98`) and SMBus DDR5/DDR4 RGB RAM (`0x70..0x77` G.Skill Trident Z / Trident Z5 / ENE 6K5830)**: Master On/Off (`01 B0`/`01 BB`), `Sync All` / `Independent Per-Header` (`JRGB1`, `JARGB_V2_1`, `JARGB_V2_2`) / **`DRAM RGB Lighting Control`** (`Sync with Mystic Light` / `Independent DRAM RGB` / `OS Controlled` for G.Skill & OpenRGB), Rainbow Flow, Chase Fade, Rainbow Chase, Static, Breathing, Color Cycle, Flashing, Off, speed, brightness, 8 presets + Custom `0–255` R/G/B, `1–240` ARGB LED counts |
 | **`Power`** | AC Power Loss (`Power Off`, `Power On`, `Last State` via `NCT6687D`), `ErP Ready` (`< 0.5 W` S4/S5), USB Standby Power, Wake-on-LAN/PCIe, Wake-on-USB, scheduled RTC Alarm wake |
 | **`Platform`** | `BIOS Setup Interface Style` (`LVGL Graphical Mouse UI` with auto serial fallback or `Classic Fast Text UI`), `Serial Console (JCOM1) Mode` (`Auto` / `Always` / `Disabled`), `Boot Menu Prompt Timeout` (`0–10 s`, default `1 s`), `Bootup NumLock State`, `PCH TCO Hardware Watchdog`, CSME state, 8254 timer, Intel VT-d |
 | **`Integrated Graphics`** | Automatic `-F`/`-KF` iGPU-absent guard, iGPU enable/disable, DVMT Pre-Allocated memory, Aperture size |
-| **`Security`** | **`Trusted Computing (TPM 2.0)`** (`Intel PTT` integrated CSME fTPM 2.0 default, `Discrete TPM 2.0` on `JTPM1`, or `Disabled`), `Intel Virtualization (VMX / VT-x)`, Intel TME, `SPI BIOS Write Lock` (`BLE=0` default for in-Linux `flashrom`), **`SMBus DDR5 SPD Write Lockdown`** (default unlocked for dual-DIMM Linux `spd5118` thermal sensors & G.Skill / OpenRGB SMBus lighting), `JCI1` Chassis Intrusion sensor & latch reset |
+| **`Security`** | **`Trusted Computing (TPM 2.0)`** (`Intel PTT` integrated CSME fTPM 2.0 default, `Discrete TPM 2.0` on `JTPM1`, or `Disabled`), `Intel Virtualization (VMX / VT-x)`, **`CPU AES-NI`**, Intel TME, **`CFG Lock (MSR 0xE2)`**, `SPI BIOS Write Lock` (`BLE=0` default for in-Linux `flashrom`), **`SMBus DDR5 SPD Write Lockdown`** (default unlocked for dual-DIMM Linux `spd5118` thermal sensors & G.Skill / OpenRGB SMBus lighting), `JCI1` Chassis Intrusion sensor & latch reset |
+| **`BIOS Profiles & Factory Reset`** | **3 persistent `SMMSTORE` flash profile slots** (`Save` / `Load` / `Clear` with RTC timestamp across all writable BIOS settings) + one-click **`Restore All BIOS Categories to Factory Optimized Defaults`** |
 | **`Graphical UI & Boot Splash`** | LVGL display scale (`Auto`, `1x`, `1.5x`, `2x`), x64 `IA32_PAT` Write-Combining GOP framebuffer acceleration, Boot Splash logo enable/custom image |
 
 ---
@@ -50,7 +51,7 @@ All 10 hardware configuration pages appear **directly under `System Configuratio
 
 This repository contains **zero proprietary vendor binaries** and **zero board-specific SPI dumps**. All required vendor blobs (`descriptor.bin`, `me.bin`, `hsphy_gen5.bin`, `vbt.bin`, `RtkUndiDxe.efi`) are extracted deterministically from MSI's official public `7D98vC7.zip` (`E7D98IMS.C70`) archive and verified by SHA-256.
 
-### 1. Run Standalone Firmware Unit Tests (`85` Assertions)
+### 1. Run Standalone Firmware Unit Tests (`111` Assertions)
 
 ```bash
 bash tests/run_unit_tests.sh

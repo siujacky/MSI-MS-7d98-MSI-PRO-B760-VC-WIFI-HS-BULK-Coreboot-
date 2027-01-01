@@ -1,7 +1,7 @@
-diff --git a/LvglDisplayEngineDxe/LvglDisplayEngineDxe.c b/LvglDisplayEngineDxe/LvglDisplayEngineDxe.c
+diff --git i/LvglDisplayEngineDxe/LvglDisplayEngineDxe.c w/LvglDisplayEngineDxe/LvglDisplayEngineDxe.c
 index 345ab70..2e79871 100644
---- a/LvglDisplayEngineDxe/LvglDisplayEngineDxe.c
-+++ b/LvglDisplayEngineDxe/LvglDisplayEngineDxe.c
+--- i/LvglDisplayEngineDxe/LvglDisplayEngineDxe.c
++++ w/LvglDisplayEngineDxe/LvglDisplayEngineDxe.c
 @@ -1,10 +1,12 @@
  /** @file
 -  LVGL-based Display Engine DXE driver.
@@ -365,10 +365,10 @@ index 345ab70..2e79871 100644
 +                &mPrivateData.Protocol
 +                );
  }
-diff --git a/LvglDisplayEngineDxe/LvglDisplayEngineDxe.inf b/LvglDisplayEngineDxe/LvglDisplayEngineDxe.inf
+diff --git i/LvglDisplayEngineDxe/LvglDisplayEngineDxe.inf w/LvglDisplayEngineDxe/LvglDisplayEngineDxe.inf
 index 76e075c..99c5f9e 100644
---- a/LvglDisplayEngineDxe/LvglDisplayEngineDxe.inf
-+++ b/LvglDisplayEngineDxe/LvglDisplayEngineDxe.inf
+--- i/LvglDisplayEngineDxe/LvglDisplayEngineDxe.inf
++++ w/LvglDisplayEngineDxe/LvglDisplayEngineDxe.inf
 @@ -29,12 +29,14 @@
  [Packages]
    MdePkg/MdePkg.dec
@@ -404,16 +404,3 @@ index 76e075c..99c5f9e 100644
  
  [Pcd]
    gLvglPkgTokenSpaceGuid.PcdLvglHelpPaneWidthPct
-diff --git a/LvglSetupDxe/LvglSetupDxe.c b/LvglSetupDxe/LvglSetupDxe.c
-index c1b90e9..223d24a 100644
---- a/LvglSetupDxe/LvglSetupDxe.c
-+++ b/LvglSetupDxe/LvglSetupDxe.c
-@@ -110,6 +110,7 @@ LvglSetupInitialize (
-   IN EFI_SYSTEM_TABLE  *SystemTable
-   )
- {
-+  (VOID)InstallHiiPages;
-   LvglUiConfigEnsureVariable ();
--  return InstallHiiPages ();
-+  return EFI_SUCCESS;
- }

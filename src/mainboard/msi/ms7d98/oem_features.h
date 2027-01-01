@@ -843,7 +843,7 @@ static inline void ms7d98_apply_mystic_zone(
 	out_report[z + 8] = (uint8_t)((out_report[z + 8] & 0x01U) | 0x80U);
 }
 
-static inline bool ms7d98_build_mystic_report52_ex(
+static inline bool ms7d98_build_mystic_report52(
 	const struct ms7d98_mystic_cfg *cfg, const uint8_t *cur_report, bool persist,
 	uint8_t out_report[MS7D98_MYSTIC_REPORT52_LEN])
 {
@@ -961,24 +961,6 @@ static inline bool ms7d98_build_mystic_report52_ex(
 	out_report[74 + 8] = 0x81U;
 	out_report[184] = persist ? 0x01U : 0x00U;
 	return true;
-}
-
-static inline bool ms7d98_build_mystic_report52(
-	unsigned int mode, unsigned int color_preset, unsigned int brightness_level,
-	const uint8_t *cur_report, bool persist,
-	uint8_t out_report[MS7D98_MYSTIC_REPORT52_LEN])
-{
-	struct ms7d98_mystic_cfg cfg = {
-		.enable = true,
-		.ctrl_mode = MS7D98_RGB_CTRL_SYNC_ALL,
-		.sync = {
-			.mode = (uint8_t)mode,
-			.color_preset = (uint8_t)color_preset,
-			.speed = (mode == MS7D98_RGB_RAINBOW_WAVE) ? 0U : 1U,
-			.brightness = (uint8_t)brightness_level,
-		},
-	};
-	return ms7d98_build_mystic_report52_ex(&cfg, cur_report, persist, out_report);
 }
 
 /*
@@ -1264,6 +1246,130 @@ static inline bool ms7d98_build_ene_dram_plan(
 		&mystic_cfg->jargb1 : &mystic_cfg->sync;
 
 	return ms7d98_zone_to_ene_dram_plan(src, MS7D98_RGB_MODE_MAX, out_plan);
+}
+
+/*
+ * JEDEC DDR5 SPD5118 Hub Volatile Thermal Sensor (SMBus 0x50..0x53):
+ *   - MR0 (0x00) = 0x51, MR1 (0x01) = 0x18 (Device Type ID 0x5118)
+ *   - MR11 (0x0B) bits [2:0] = register page select (page 0 exposes MR0..MR127)
+ *   - MR49:MR50 (0x31:0x32, 16-bit LE word): 13-bit signed 2's complement
+ *     temperature in bits [12:2] at 0.25 C / LSB (verified on live MS-7D98
+ *     0x51 = 0x0188 -> 24.50 C, 0x53 = 0x0178 -> 23.50 C).
+ */
+#define MS7D98_SPD5118_REG_TYPE_MSB	0x00U
+#define MS7D98_SPD5118_REG_TYPE_LSB	0x01U
+#define MS7D98_SPD5118_REG_PAGE_SEL	0x0bU
+#define MS7D98_SPD5118_REG_TEMP_WORD	0x31U
+
+static inline bool ms7d98_spd5118_is_hub(int mr0, int mr1)
+{
+	return mr0 == 0x51 && mr1 == 0x18;
+}
+
+static inline bool ms7d98_spd5118_decode_millic(uint16_t mr49_50_le, int *out_millic)
+{
+	if (!out_millic || mr49_50_le == 0xffffU)
+		return false;
+
+	/* Sign-extend 13-bit 2's complement value from bits [12:2] */
+	const int16_t raw13 = (int16_t)((uint16_t)(mr49_50_le & 0x1ffcU) << 3) >> 5;
+	const int millic = (int)raw13 * 250;
+
+	if (millic < -55000 || millic > 150000)
+		return false;
+
+	*out_millic = millic;
+	return true;
+}
+
+static inline void ms7d98_millic_to_deg_tenths(
+	int millic, bool *out_neg, unsigned int *out_deg, unsigned int *out_tenths)
+{
+	const bool neg = (millic < 0);
+	const unsigned int abs_mc = (unsigned int)(neg ? -millic : millic);
+	const unsigned int rounded_tenths = (abs_mc + 50U) / 100U;
+
+	if (out_neg)
+		*out_neg = neg && (rounded_tenths > 0U);
+	if (out_deg)
+		*out_deg = rounded_tenths / 10U;
+	if (out_tenths)
+		*out_tenths = rounded_tenths % 10U;
+}
+
+/*
+ * MSR_MISC_FEATURE_CONTROL (0x1A4) per-core hardware prefetcher bits:
+ *   - Bit 0 (0x01): L2 Hardware Prefetcher (Streamer) Disable (0 = Enabled)
+ *   - Bit 1 (0x02): L2 Adjacent Cache Line Prefetch Disable   (0 = Enabled)
+ * Preserves bits [31:2] (DCU Streamer / DCU IP prefetchers).
+ */
+static inline uint32_t ms7d98_calc_misc_feature_control_lo(
+	uint32_t cur_lo, bool hw_prefetcher_en, bool adj_cache_prefetch_en)
+{
+	uint32_t lo = cur_lo & ~0x03U;
+
+	if (!hw_prefetcher_en)
+		lo |= (1U << 0);
+	if (!adj_cache_prefetch_en)
+		lo |= (1U << 1);
+	return lo;
+}
+
+/*
+ * Build FSP-S TurboRatioLimitRatio[8] / TurboRatioLimitNumCore[8] (or Atom
+ * equivalents) from fused MSR_TURBO_RATIO_LIMIT (0x1AD / 0x650) and
+ * MSR_TURBO_RATIO_LIMIT_CORES (0x1AE / 0x651):
+ *   - Lowering active ratios works on all locked & unlocked LGA1700 CPUs with
+ *     MSR_PLATFORM_INFO[28] = 1 (e.g. capping i7-14700F 54x -> 50x).
+ *   - Raising ratios above fused max is permitted only up to fused + oc_bins
+ *     (oc_bins = 7 means fully unlocked -K SKU).
+ *   - Enforces Intel's invariant that active bucket ratios are monotonically
+ *     non-increasing across increasing active-core counts.
+ */
+static inline bool ms7d98_build_turbo_ratio_limits(
+	uint64_t msr_ratio_lim, uint64_t msr_num_cores,
+	unsigned int target_ratio, uint8_t min_ratio, uint8_t max_ratio,
+	uint8_t oc_bins, uint8_t out_ratios[8], uint8_t out_cores[8])
+{
+	if (!out_ratios || !out_cores || msr_num_cores == 0 ||
+	    target_ratio < min_ratio || target_ratio > max_ratio)
+		return false;
+
+	bool changed = false;
+	uint8_t prev_ratio = 0xffU;
+
+	for (size_t i = 0; i < 8; i++) {
+		const uint8_t cores = (uint8_t)((msr_num_cores >> (i * 8U)) & 0xffU);
+		const uint8_t fused = (uint8_t)((msr_ratio_lim >> (i * 8U)) & 0xffU);
+
+		out_cores[i] = cores;
+		if (cores == 0 || fused == 0) {
+			out_ratios[i] = 0;
+			continue;
+		}
+
+		uint8_t allowed_max = fused;
+		if (oc_bins >= 7U) {
+			allowed_max = max_ratio;
+		} else if (oc_bins > 0U) {
+			const unsigned int sum = (unsigned int)fused + oc_bins;
+			allowed_max = (sum > max_ratio) ? max_ratio : (uint8_t)sum;
+		}
+
+		uint8_t desired = (target_ratio > allowed_max) ? allowed_max :
+								 (uint8_t)target_ratio;
+		if (desired < min_ratio)
+			desired = min_ratio;
+		if (desired > prev_ratio)
+			desired = prev_ratio;
+
+		out_ratios[i] = desired;
+		prev_ratio = desired;
+		if (desired != fused)
+			changed = true;
+	}
+
+	return changed;
 }
 
 #endif /* MSI_MS7D98_OEM_FEATURES_H */

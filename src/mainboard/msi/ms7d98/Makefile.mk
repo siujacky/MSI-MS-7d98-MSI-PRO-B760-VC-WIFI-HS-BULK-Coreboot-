@@ -1,10 +1,10 @@
 ## SPDX-License-Identifier: GPL-2.0-only
 
 bootblock-y += bootblock.c
-romstage-y += romstage_fsp_params.c mem_options.c
-ramstage-y += ramstage.c
-smm-y += smihandler.c mem_recovery.c peg_speed.c die.c
-all-y += mem_recovery.c peg_speed.c die.c
+romstage-y += romstage_fsp_params.c mem_options.c peg_speed.c
+ramstage-y += ramstage.c peg_speed.c
+smm-y += smihandler.c mem_recovery.c
+all-y += mem_recovery.c die.c
 
 ramstage-$(CONFIG_DRIVERS_OPTION_CFR) += cfr.c hwmon_explorer.c
 

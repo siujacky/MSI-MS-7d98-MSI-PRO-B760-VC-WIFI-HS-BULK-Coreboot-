@@ -50,9 +50,6 @@ VERSIONS = [
             "CONFIG_EDK2_LOAD_OPTION_ROMS=y",
             "CONFIG_EDK2_DISABLE_TPM=y",
             "CONFIG_EDK2_USE_LAPIC_TIMER=y",
-            "CONFIG_MS7D98_BRINGUP_NO_TPM2=y",
-            "CONFIG_MS7D98_BRINGUP_NO_PM_TIMER=y",
-            "CONFIG_MS7D98_BRINGUP_DISABLE_HECI1=y",
         ],
     },
     {
@@ -66,9 +63,6 @@ VERSIONS = [
             "# CONFIG_EDK2_LOAD_OPTION_ROMS is not set",
             "CONFIG_EDK2_DISABLE_TPM=y",
             "CONFIG_EDK2_USE_LAPIC_TIMER=y",
-            "CONFIG_MS7D98_BRINGUP_NO_TPM2=y",
-            "CONFIG_MS7D98_BRINGUP_NO_PM_TIMER=y",
-            "CONFIG_MS7D98_BRINGUP_DISABLE_HECI1=y",
         ],
     },
     {
@@ -82,11 +76,6 @@ VERSIONS = [
             "CONFIG_EDK2_LOAD_OPTION_ROMS=y",
             "CONFIG_EDK2_DISABLE_TPM=y",
             "CONFIG_EDK2_USE_LAPIC_TIMER=y",
-            "CONFIG_MS7D98_BRINGUP_NO_TPM2=y",
-            "CONFIG_MS7D98_BRINGUP_NO_PM_TIMER=y",
-            "CONFIG_MS7D98_BRINGUP_DISABLE_HECI1=y",
-            "CONFIG_MS7D98_BRINGUP_DISABLE_HDA=y",
-            "CONFIG_MS7D98_BRINGUP_FORCE_DDR5_SAFE=y",
         ],
     },
     {
@@ -99,8 +88,6 @@ VERSIONS = [
             "CONFIG_EDK2_BOOT_TIMEOUT=3",
             "CONFIG_EDK2_LOAD_OPTION_ROMS=y",
             "CONFIG_EDK2_DISABLE_TPM=y",
-            "CONFIG_MS7D98_BRINGUP_NO_TPM2=y",
-            "CONFIG_MS7D98_BRINGUP_DISABLE_HECI1=y",
         ],
     },
     {
@@ -123,7 +110,6 @@ VERSIONS = [
             "CONFIG_SMMSTORE=y",
             "CONFIG_EDK2_BOOT_TIMEOUT=3",
             "CONFIG_EDK2_LOAD_OPTION_ROMS=y",
-            "CONFIG_MS7D98_BRINGUP_DISABLE_HECI1=y",
         ],
     },
     {
@@ -136,7 +122,6 @@ VERSIONS = [
             "CONFIG_EDK2_BOOT_TIMEOUT=3",
             "CONFIG_EDK2_LOAD_OPTION_ROMS=y",
             "CONFIG_EDK2_USE_LAPIC_TIMER=y",
-            "CONFIG_MS7D98_BRINGUP_NO_PM_TIMER=y",
         ],
     },
     {
@@ -150,10 +135,6 @@ VERSIONS = [
             "CONFIG_EDK2_LOAD_OPTION_ROMS=y",
             "CONFIG_EDK2_DISABLE_TPM=y",
             "CONFIG_EDK2_USE_LAPIC_TIMER=y",
-            "CONFIG_MS7D98_BRINGUP_NO_TPM2=y",
-            "CONFIG_MS7D98_BRINGUP_NO_PM_TIMER=y",
-            "CONFIG_MS7D98_BRINGUP_DISABLE_HECI1=y",
-            "CONFIG_MS7D98_BRINGUP_FORCE_PCIE_GEN3=y",
         ],
     },
     {
@@ -176,7 +157,6 @@ VERSIONS = [
             "CONFIG_SMMSTORE=y",
             "CONFIG_EDK2_BOOT_TIMEOUT=3",
             "CONFIG_EDK2_LOAD_OPTION_ROMS=y",
-            "CONFIG_MS7D98_BRIDGE_ONLY_ABOVE_4G=y",
             "CONFIG_PCIEXP_SUPPORT_RESIZABLE_BARS=y",
             "CONFIG_PCIEXP_DEFAULT_MAX_RESIZABLE_BAR_BITS=34",
         ],
@@ -195,7 +175,6 @@ VERSIONS = [
             "# CONFIG_IPXE_SERIAL_CONSOLE is not set",
             "CONFIG_MS7D98_INCLUDE_RTK_UNDI=y",
             'CONFIG_EDK2_CUSTOM_BUILD_PARAMS="-D NETWORK_PXE_BOOT=TRUE -D NETWORK_HTTP_BOOT_ENABLE=TRUE -D NETWORK_IP6_ENABLE=TRUE"',
-            "CONFIG_MS7D98_BRIDGE_ONLY_ABOVE_4G=y",
             "CONFIG_PCIEXP_SUPPORT_RESIZABLE_BARS=y",
             "CONFIG_PCIEXP_DEFAULT_MAX_RESIZABLE_BAR_BITS=35",
         ],
@@ -268,9 +247,10 @@ def main():
     nproc = str(os.cpu_count() or 16)
 
     print("================================================================")
-    print("PRE-CHECK: Running Layer 4 Host C Unit Tests (79 assertions)")
+    print("PRE-CHECK: Running Layer 4 Host C Unit Tests")
     print("================================================================")
-    print(run_checked(["bash", os.path.join(ROOT, "tests", "run_unit_tests.sh")], env=env))
+    unit_out = run_checked(["bash", os.path.join(ROOT, "tests", "run_unit_tests.sh")], env=env)
+    print(unit_out)
 
     summary_rows = []
     t_all = time.time()
@@ -369,8 +349,8 @@ def main():
         print(out_l3.strip().splitlines()[-1])
 
         # 4. Layer 4: Host C unit test suite
-        run_checked(["bash", os.path.join(ROOT, "tests", "run_unit_tests.sh")], env=env)
-        print("PASS: Layer 4 Host C Unit Tests (79/79)")
+        out_l4 = run_checked(["bash", os.path.join(ROOT, "tests", "run_unit_tests.sh")], env=env)
+        print(f"PASS: {out_l4.strip().splitlines()[-1]}")
 
         # 5. Layer 5: Bootblock Super I/O machine-code audit + QEMU q35 reset-vector run + Splicer negative/positive tests
         out_l5 = run_checked([sys.executable, os.path.join(ROOT, "tests", "verify_emulation_and_splice.py"), built_rom], env=env)

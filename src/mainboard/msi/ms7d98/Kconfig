@@ -6,7 +6,7 @@ config BOARD_SPECIFIC_OPTIONS
 	def_bool y
 	select BOARD_ROMSIZE_KB_32768
 	select CRB_TPM
-	select MAINBOARD_HAS_TPM2 if !MS7D98_BRINGUP_NO_TPM2
+	select MAINBOARD_HAS_TPM2
 	select DRIVERS_OPTION_CFR_ENABLED if PAYLOAD_EDK2 && SMMSTORE
 	select DRIVERS_UART_8250IO
 	select HAVE_ACPI_TABLES
@@ -19,6 +19,7 @@ config BOARD_SPECIFIC_OPTIONS
 	select SOC_INTEL_COMMON_BLOCK_MEMINIT
 	select SOC_INTEL_RAPTORLAKE_PCH_S
 	select SUPERIO_NUVOTON_NCT6687D
+	select PCIEXP_BRIDGE_ONLY_ABOVE_4G if PCIEXP_SUPPORT_RESIZABLE_BARS
 
 config MAINBOARD_VENDOR
 	default "Micro-Star International Co., Ltd."
@@ -62,40 +63,11 @@ config USE_LEGACY_8254_TIMER
 	default y		# Required for proper S3
 
 config USE_PM_ACPI_TIMER
-	default n if MS7D98_BRINGUP_NO_PM_TIMER
 	default y
 
 # JCI1 chassis intrusion header is unpopulated by default on MS-7D98; do not
 # route INTRUDER# to SMI (prevents post-MP SMI storms in ramstage).
 config SOC_INTEL_COMMON_BLOCK_SMM_TCO_INTRUDER_SMI_ENABLE
-	default n
-
-config MS7D98_BRINGUP_NO_TPM2
-	bool "Disable TPM2 / PTT probing during bring-up"
-	default n
-
-config MS7D98_BRINGUP_NO_PM_TIMER
-	bool "Disable PCH PM ACPI timer (match Dasharo MS-7D25/MS-7E06)"
-	default n
-
-config MS7D98_BRINGUP_DISABLE_HECI1
-	bool "Disable HECI1/GNA/SRAM in ramstage and use cached FMAP HSPHY"
-	default n
-
-config MS7D98_BRINGUP_DISABLE_HDA
-	bool "Disable PCH HD Audio init in ramstage during minimal bring-up"
-	default n
-
-config MS7D98_BRINGUP_FORCE_DDR5_SAFE
-	bool "Force conservative DDR5-3600 SaGv-off 2N safe training"
-	default n
-
-config MS7D98_BRINGUP_FORCE_PCIE_GEN3
-	bool "Cap CPU PEG and DMI links at PCIe Gen3 (8 GT/s)"
-	default n
-
-config MS7D98_BRIDGE_ONLY_ABOVE_4G
-	bool "Allow Above-4G allocation strictly for 64-bit prefetchable BARs behind PCIe bridges"
 	default n
 
 # Stock MSI E7D98IMS.C70 configures PCIe reference clocks free-running (no NF1

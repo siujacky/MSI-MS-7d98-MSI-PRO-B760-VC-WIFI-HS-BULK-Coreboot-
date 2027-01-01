@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 """Layer 1 & 2 Verifier: Build Log + Profile-Aware Binary ROM, IFD, FMAP, HSPHY,
 CBFS, FIT, Microcode, VBT, ACPI IASL, and Compiled ELF/Devicetree Verifier
-for all 10 MS-7D98 DDR5 ROM profiles (v01..v10).
+for MS-7D98 DDR5 ROM profiles (default: v11 production).
 """
 import argparse
 import hashlib
@@ -199,7 +199,7 @@ def verify_hsphy_push_stream(payload):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("rom", nargs="?", default=os.path.join(COREBOOT, "build", "coreboot.rom"))
-    ap.add_argument("--profile", choices=sorted(PROFILE_SPECS.keys()), default="v09")
+    ap.add_argument("--profile", choices=sorted(PROFILE_SPECS.keys()), default="v11")
     ap.add_argument("--log", default=None)
     ap.add_argument("--unlocked", action="store_true")
     ap.add_argument("--report", default=None)
@@ -405,11 +405,6 @@ def main():
             else:
                 check(f"[{args.profile}] PM ACPI timer enabled & EDK2 HPET timer active", cfg.get("CONFIG_USE_PM_ACPI_TIMER") == "y" and "CONFIG_EDK2_USE_LAPIC_TIMER" not in cfg)
 
-            check(f"[{args.profile}] MS7D98_BRINGUP_DISABLE_HECI1 matches profile", (cfg.get("CONFIG_MS7D98_BRINGUP_DISABLE_HECI1") == "y") == spec["no_heci"])
-            check(f"[{args.profile}] MS7D98_BRINGUP_DISABLE_HDA matches profile", (cfg.get("CONFIG_MS7D98_BRINGUP_DISABLE_HDA") == "y") == spec["no_hda"])
-            check(f"[{args.profile}] MS7D98_BRINGUP_FORCE_DDR5_SAFE matches profile", (cfg.get("CONFIG_MS7D98_BRINGUP_FORCE_DDR5_SAFE") == "y") == spec["ddr5_safe"])
-            check(f"[{args.profile}] MS7D98_BRINGUP_FORCE_PCIE_GEN3 matches profile", (cfg.get("CONFIG_MS7D98_BRINGUP_FORCE_PCIE_GEN3") == "y") == spec["gen3"])
-
             if spec.get("oem_full"):
                 check(
                     f"[{args.profile}] UEFI ESRT, LVGL Mouse UI, iPXE, & Realtek UEFI PXE/HTTP Boot enabled",
@@ -424,12 +419,16 @@ def main():
             if spec["rebar"]:
                 check(
                     f"[{args.profile}] Safe Bridge-Only Above-4G ReBAR enabled (34/35-bit = 16-32 GiB)",
-                    cfg.get("CONFIG_MS7D98_BRIDGE_ONLY_ABOVE_4G") == "y"
+                    cfg.get("CONFIG_PCIEXP_BRIDGE_ONLY_ABOVE_4G") == "y"
                     and cfg.get("CONFIG_PCIEXP_SUPPORT_RESIZABLE_BARS") == "y"
                     and cfg.get("CONFIG_PCIEXP_DEFAULT_MAX_RESIZABLE_BAR_BITS") in ("34", "35"),
                 )
             else:
-                check(f"[{args.profile}] Pre-OS GPU BARs clamped <4G", "CONFIG_PCIEXP_SUPPORT_RESIZABLE_BARS" not in cfg and "CONFIG_MS7D98_BRIDGE_ONLY_ABOVE_4G" not in cfg)
+                check(
+                    f"[{args.profile}] Pre-OS GPU BARs clamped <4G",
+                    "CONFIG_PCIEXP_SUPPORT_RESIZABLE_BARS" not in cfg
+                    and "CONFIG_PCIEXP_BRIDGE_ONLY_ABOVE_4G" not in cfg,
+                )
 
         static_c = os.path.join(COREBOOT, "build", "mainboard", "msi", "ms7d98", "static.c")
         if os.path.exists(static_c) and not args.unlocked:
@@ -533,12 +532,24 @@ def main():
                     b"vr_acoustic_mode\x00",
                     b"active_p_cores\x00",
                     b"active_e_cores\x00",
+                    b"pcore_max_ratio\x00",
+                    b"ecore_max_ratio\x00",
+                    b"ring_down_bin\x00",
+                    b"max_ring_ratio\x00",
                     b"turbo_mode\x00",
+                    b"itbm_enable\x00",
+                    b"tvb_ratio_clipping\x00",
+                    b"tvb_voltage_opt\x00",
+                    b"avx_enable\x00",
+                    b"avx2_ratio_offset\x00",
+                    b"hw_prefetcher\x00",
+                    b"adj_cache_prefetch\x00",
                     b"eist_hwp\x00",
                     b"cpu_cstates\x00",
                     b"cpu_c1e\x00",
                     b"pkg_cstate_limit\x00",
                     b"cpu_max_temp_c\x00",
+                    b"rebar_mode\x00",
                     b"pcie_aspm_mode\x00",
                     b"mem_try_it\x00",
                     b"mem_trfcpb\x00",
@@ -583,12 +594,19 @@ def main():
                     b"mystic_jargb2_mode\x00",
                     b"mystic_jargb1_leds\x00",
                     b"mystic_jargb2_leds\x00",
+                    b"dram_rgb_ctrl\x00",
+                    b"dram_rgb_mode\x00",
                     b"mystic_light_usb_port\x00",
                     b"post_beep\x00",
+                    b"tpm_mode\x00",
+                    b"cpu_aes\x00",
+                    b"cfg_lock\x00",
+                    b"spd_write_disable\x00",
                     b"chassis_intrusion\x00",
                     b"bios_ui_mode\x00",
                     b"edk2_serial_console\x00",
                     b"boot_timeout_sec\x00",
+                    b"bootup_numlock\x00",
                 )
                 missing_opts = [o[:-1].decode() for o in expected_opts if o not in ram_bytes]
                 check(
@@ -606,12 +624,23 @@ def main():
                     )
 
             smm_elf = os.path.join(COREBOOT, "build", "cpu", "x86", "smm", "smm.elf")
-            if os.path.exists(smm_elf):
+            bb_elf = os.path.join(COREBOOT, "build", "cbfs", "fallback", "bootblock.debug")
+            if os.path.exists(smm_elf) and os.path.exists(bb_elf):
                 _, sdis = run(["objdump", "-d", smm_elf])
+                _, bdis = run(["objdump", "-d", bb_elf])
                 check(
                     "SMM ELF links mainboard_smi_sleep_finalize with GPE wake & RTC alarm support",
                     "<mainboard_smi_sleep_finalize>:" in sdis and "<pmc_enable_std_gpe>" in sdis,
                     "verified mainboard_smi_sleep_finalize + pmc_enable_std_gpe in smm.elf",
+                )
+                check(
+                    "Stage slimming: bootblock & SMM omit unused peg_speed/die & deduplicate SMBus helper",
+                    "<peg_gen5_" not in bdis
+                    and "<peg_gen5_" not in sdis
+                    and "<die_notify>:" not in sdis
+                    and "<ms7d98_get_smbus_io_base>:" in dis
+                    and "<get_pch_smbus_io_base>:" not in dis,
+                    "verified slimmed stage symbol tables",
                 )
             if spec["smmstore"]:
                 lock_ok = "<get_uint_option>" in lock_body

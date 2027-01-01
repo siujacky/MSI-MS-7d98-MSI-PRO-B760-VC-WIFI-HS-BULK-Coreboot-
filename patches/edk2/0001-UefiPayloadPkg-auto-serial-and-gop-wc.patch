@@ -270,6 +270,39 @@ index 0d0774af6c..286884b333 100644
  
    return EFI_SUCCESS;
  }
+diff --git i/UefiPayloadPkg/BootSplashConfigDxe/BootSplashConfig.c w/UefiPayloadPkg/BootSplashConfigDxe/BootSplashConfig.c
+index b72dd24589..fae59af819 100644
+--- i/UefiPayloadPkg/BootSplashConfigDxe/BootSplashConfig.c
++++ w/UefiPayloadPkg/BootSplashConfigDxe/BootSplashConfig.c
+@@ -93,6 +93,28 @@ BootSplashSeedDefaults (
+       DEBUG ((DEBUG_WARN, "%a: failed to seed BootSplashType: %r\n", __func__, Status));
+     }
+   }
++
++#ifdef LVGL_ENABLE_UI_CONFIG
++  {
++    STATIC EFI_GUID     LvglUiGuid = {
++      0xddb969f2, 0xe99b, 0x4dd5, { 0x8e, 0x36, 0xb8, 0x0b, 0x52, 0x6d, 0x3b, 0x73 }
++    };
++    STATIC CONST UINT8  LvglDefaults[6] = { 0, 1, 90, 16, 9, 0 };
++    UINT8               LvglBuf[6];
++
++    DataSize = sizeof (LvglBuf);
++    Status   = gRT->GetVariable (L"LvglUiScale", &LvglUiGuid, NULL, &DataSize, LvglBuf);
++    if (EFI_ERROR (Status) || (DataSize != sizeof (LvglBuf))) {
++      gRT->SetVariable (
++             L"LvglUiScale",
++             &LvglUiGuid,
++             EFI_VARIABLE_NON_VOLATILE | EFI_VARIABLE_BOOTSERVICE_ACCESS,
++             sizeof (LvglDefaults),
++             (VOID *)LvglDefaults
++             );
++    }
++  }
++#endif
+ }
+ 
+ /**
 diff --git i/UefiPayloadPkg/BootSplashConfigDxe/BootSplashConfig.uni w/UefiPayloadPkg/BootSplashConfigDxe/BootSplashConfig.uni
 index 48b7b1ef8e..efba9180cd 100644
 --- i/UefiPayloadPkg/BootSplashConfigDxe/BootSplashConfig.uni
@@ -624,30 +657,57 @@ index 41c40a61c3..2c706e405c 100644
  [Pcd]
    gEfiMdeModulePkgTokenSpaceGuid.PcdLogoFileGuid          ## SOMETIMES_CONSUMES
 diff --git i/UefiPayloadPkg/CfrSetupMenuDxe/CfrSetupMenuDxe.inf w/UefiPayloadPkg/CfrSetupMenuDxe/CfrSetupMenuDxe.inf
-index ceaa96bee3..d82c98ac99 100644
+index ceaa96bee3..3c055c8fc4 100644
 --- i/UefiPayloadPkg/CfrSetupMenuDxe/CfrSetupMenuDxe.inf
 +++ w/UefiPayloadPkg/CfrSetupMenuDxe/CfrSetupMenuDxe.inf
-@@ -36,6 +36,7 @@
+@@ -36,6 +36,8 @@
    HiiLib
    HobLib
    MemoryAllocationLib
 +  MysticLightLib
++  PrintLib
    VariablePolicyHelperLib
    UefiHiiServicesLib
    UefiLib
+diff --git i/UefiPayloadPkg/CfrSetupMenuDxe/SetupMenu.h w/UefiPayloadPkg/CfrSetupMenuDxe/SetupMenu.h
+index 568226b7d8..cb9055c3e7 100644
+--- i/UefiPayloadPkg/CfrSetupMenuDxe/SetupMenu.h
++++ w/UefiPayloadPkg/CfrSetupMenuDxe/SetupMenu.h
+@@ -77,6 +77,20 @@ CfrCleanupLockAtBoot (
+   VOID
+   );
+ 
++BOOLEAN
++EFIAPI
++CfrHandlesProfileQuestion (
++  IN EFI_QUESTION_ID  QuestionId
++  );
++
++EFI_STATUS
++EFIAPI
++CfrHandleProfileCallback (
++  IN  EFI_BROWSER_ACTION          Action,
++  IN  EFI_QUESTION_ID             QuestionId,
++  OUT EFI_BROWSER_ACTION_REQUEST  *ActionRequest
++  );
++
+ /**
+   This function allows a caller to extract the current configuration for one
+   or more named elements from the target driver.
 diff --git i/UefiPayloadPkg/CfrSetupMenuDxe/SetupMenuCfr.c w/UefiPayloadPkg/CfrSetupMenuDxe/SetupMenuCfr.c
-index 6dc441f5c8..4472186eca 100644
+index 6dc441f5c8..4421c4d6aa 100644
 --- i/UefiPayloadPkg/CfrSetupMenuDxe/SetupMenuCfr.c
 +++ w/UefiPayloadPkg/CfrSetupMenuDxe/SetupMenuCfr.c
-@@ -15,6 +15,7 @@
+@@ -15,6 +15,8 @@
  #include <Library/HiiLib.h>
  #include <Library/HobLib.h>
  #include <Library/MemoryAllocationLib.h>
 +#include <Library/MysticLightLib.h>
++#include <Library/PrintLib.h>
  #include <Library/UefiBootServicesTableLib.h>
  #include <Library/UefiLib.h>
  #include <Library/VariablePolicyHelperLib.h>
-@@ -372,6 +373,112 @@ CfrProduceHiiForDependency (
+@@ -372,6 +374,801 @@ CfrProduceHiiForDependency (
    ASSERT (TempHiiBuffer != NULL);
  }
  
@@ -663,6 +723,695 @@ index 6dc441f5c8..4472186eca 100644
 +
 +STATIC CFR_DEP_TRACK_NODE  mCfrDepNodes[CFR_MAX_DEP_NODES];
 +STATIC UINTN               mCfrDepNodeCount = 0;
++
++#define CFR_MAX_TRACKED_OPTIONS  256
++#define CFR_MAX_OPT_NAME_CHARS   48
++#define CFR_PROFILE_MAGIC        SIGNATURE_32 ('C', 'F', 'P', '1')
++
++typedef struct {
++  CHAR16  Name[CFR_MAX_OPT_NAME_CHARS];
++  UINT64  NameHash;
++  UINT32  DefaultValue;
++  UINT32  Attributes;
++} CFR_TRACKED_OPTION;
++
++#pragma pack(1)
++typedef struct {
++  UINT64  NameHash;
++  UINT32  Value;
++} CFR_PROFILE_ITEM;
++
++typedef struct {
++  UINT32            Magic;
++  UINT16            Count;
++  UINT16            Year;
++  UINT8             Month;
++  UINT8             Day;
++  UINT8             Hour;
++  UINT8             Minute;
++  CFR_PROFILE_ITEM  Items[CFR_MAX_TRACKED_OPTIONS];
++} CFR_PROFILE_BLOB;
++#pragma pack()
++
++STATIC CFR_TRACKED_OPTION  mTrackedOptions[CFR_MAX_TRACKED_OPTIONS];
++STATIC UINTN               mTrackedOptionCount = 0;
++
++STATIC CONST CHAR16  *mProfileVarNames[CFR_PROFILE_SLOT_COUNT] = {
++  L"__cfr_profile_1",
++  L"__cfr_profile_2",
++  L"__cfr_profile_3"
++};
++
++STATIC
++UINT64
++CfrHashName64 (
++  IN CONST CHAR16  *Name
++  )
++{
++  UINT64  Hash;
++
++  Hash = 14695981039346656037ULL;
++  while ((Name != NULL) && (*Name != L'\0')) {
++    Hash ^= (UINT64)(*Name);
++    Hash *= 1099511628211ULL;
++    Name++;
++  }
++
++  return Hash;
++}
++
++STATIC
++VOID
++CfrTrackWritableOption (
++  IN CONST CHAR16  *VariableName,
++  IN CONST VOID    *DefaultValue,
++  IN UINTN         OptionLength,
++  IN UINT32        OptionFlags,
++  IN UINT32        VariableAttributes
++  )
++{
++  UINTN  Len;
++  UINTN  Idx;
++
++  if ((VariableName == NULL) || (DefaultValue == NULL) ||
++      (OptionLength != sizeof (UINT32)) ||
++      ((OptionFlags & (CFR_OPTFLAG_READONLY | CFR_OPTFLAG_VOLATILE)) != 0) ||
++      (mTrackedOptionCount >= CFR_MAX_TRACKED_OPTIONS))
++  {
++    return;
++  }
++
++  Len = StrLen (VariableName);
++  if ((Len == 0) || (Len >= CFR_MAX_OPT_NAME_CHARS)) {
++    return;
++  }
++
++  for (Idx = 0; Idx < mTrackedOptionCount; Idx++) {
++    if (StrCmp (mTrackedOptions[Idx].Name, VariableName) == 0) {
++      return;
++    }
++  }
++
++  StrCpyS (mTrackedOptions[mTrackedOptionCount].Name, CFR_MAX_OPT_NAME_CHARS, VariableName);
++  mTrackedOptions[mTrackedOptionCount].NameHash     = CfrHashName64 (VariableName);
++  mTrackedOptions[mTrackedOptionCount].DefaultValue = *(CONST UINT32 *)DefaultValue;
++  mTrackedOptions[mTrackedOptionCount].Attributes   = VariableAttributes;
++  mTrackedOptionCount++;
++}
++
++STATIC
++EFI_STRING_ID
++CfrProfileStatusToken (
++  IN UINTN  SlotZeroBased
++  )
++{
++  switch (SlotZeroBased) {
++    case 0:
++      return STRING_TOKEN (STR_CFR_PROFILE_1_STATUS);
++    case 1:
++      return STRING_TOKEN (STR_CFR_PROFILE_2_STATUS);
++    default:
++      return STRING_TOKEN (STR_CFR_PROFILE_3_STATUS);
++  }
++}
++
++STATIC
++VOID
++CfrRefreshProfileStatusStrings (
++  VOID
++  )
++{
++  UINTN             Slot;
++  CFR_PROFILE_BLOB  Blob;
++  UINTN             DataSize;
++  EFI_STATUS        Status;
++  CHAR16            StatusBuf[128];
++  UINTN             HeaderBytes;
++
++  if (mSetupMenuPrivate.HiiHandle == NULL) {
++    return;
++  }
++
++  HeaderBytes = OFFSET_OF (CFR_PROFILE_BLOB, Items);
++
++  for (Slot = 0; Slot < CFR_PROFILE_SLOT_COUNT; Slot++) {
++    DataSize = sizeof (Blob);
++    ZeroMem (&Blob, HeaderBytes);
++    Status = gRT->GetVariable (
++                    (CHAR16 *)mProfileVarNames[Slot],
++                    &gEficorebootNvDataGuid,
++                    NULL,
++                    &DataSize,
++                    &Blob
++                    );
++    if (!EFI_ERROR (Status) &&
++        (DataSize >= HeaderBytes) &&
++        (Blob.Magic == CFR_PROFILE_MAGIC) &&
++        (Blob.Count > 0) &&
++        (Blob.Count <= CFR_MAX_TRACKED_OPTIONS) &&
++        (DataSize >= HeaderBytes + (UINTN)Blob.Count * sizeof (CFR_PROFILE_ITEM)))
++    {
++      if (Blob.Year >= 2020) {
++        UnicodeSPrint (
++          StatusBuf,
++          sizeof (StatusBuf),
++          L"Profile Slot %u: Saved (%u settings, %04u-%02u-%02u %02u:%02u)",
++          (UINT32)(Slot + 1),
++          (UINT32)Blob.Count,
++          (UINT32)Blob.Year,
++          (UINT32)Blob.Month,
++          (UINT32)Blob.Day,
++          (UINT32)Blob.Hour,
++          (UINT32)Blob.Minute
++          );
++      } else {
++        UnicodeSPrint (
++          StatusBuf,
++          sizeof (StatusBuf),
++          L"Profile Slot %u: Saved (%u settings)",
++          (UINT32)(Slot + 1),
++          (UINT32)Blob.Count
++          );
++      }
++    } else {
++      UnicodeSPrint (
++        StatusBuf,
++        sizeof (StatusBuf),
++        L"Profile Slot %u: Empty",
++        (UINT32)(Slot + 1)
++        );
++    }
++
++    HiiSetString (
++      mSetupMenuPrivate.HiiHandle,
++      CfrProfileStatusToken (Slot),
++      StatusBuf,
++      NULL
++      );
++  }
++}
++
++BOOLEAN
++EFIAPI
++CfrHandlesProfileQuestion (
++  IN EFI_QUESTION_ID  QuestionId
++  )
++{
++  return (QuestionId >= CFR_ACTION_SAVE_PROFILE_1) &&
++         (QuestionId <= CFR_ACTION_RESTORE_DEFAULTS);
++}
++
++STATIC
++VOID
++CfrSaveProfileSlot (
++  IN UINTN  Slot
++  )
++{
++  CFR_PROFILE_BLOB  *Blob;
++  EFI_TIME          Now;
++  EFI_STATUS        Status;
++  UINTN             Idx;
++  UINT32            CurVal;
++  UINTN             ValSize;
++  UINTN             BlobSize;
++  CHAR16            Msg[128];
++
++  Blob = AllocateZeroPool (sizeof (*Blob));
++  if (Blob == NULL) {
++    return;
++  }
++
++  ZeroMem (&Now, sizeof (Now));
++  if (!EFI_ERROR (gRT->GetTime (&Now, NULL))) {
++    Blob->Year   = Now.Year;
++    Blob->Month  = Now.Month;
++    Blob->Day    = Now.Day;
++    Blob->Hour   = Now.Hour;
++    Blob->Minute = Now.Minute;
++  }
++
++  Blob->Magic = CFR_PROFILE_MAGIC;
++  Blob->Count = 0;
++
++  for (Idx = 0; Idx < mTrackedOptionCount; Idx++) {
++    CurVal  = mTrackedOptions[Idx].DefaultValue;
++    ValSize = sizeof (CurVal);
++    Status  = gRT->GetVariable (
++                     mTrackedOptions[Idx].Name,
++                     &gEficorebootNvDataGuid,
++                     NULL,
++                     &ValSize,
++                     &CurVal
++                     );
++    if (EFI_ERROR (Status) || (ValSize != sizeof (CurVal))) {
++      CurVal = mTrackedOptions[Idx].DefaultValue;
++    }
++
++    Blob->Items[Blob->Count].NameHash = mTrackedOptions[Idx].NameHash;
++    Blob->Items[Blob->Count].Value    = CurVal;
++    Blob->Count++;
++  }
++
++  BlobSize = OFFSET_OF (CFR_PROFILE_BLOB, Items) +
++             ((UINTN)Blob->Count * sizeof (CFR_PROFILE_ITEM));
++  Status   = gRT->SetVariable (
++                    (CHAR16 *)mProfileVarNames[Slot],
++                    &gEficorebootNvDataGuid,
++                    EFI_VARIABLE_NON_VOLATILE | EFI_VARIABLE_BOOTSERVICE_ACCESS,
++                    BlobSize,
++                    Blob
++                    );
++  if (!EFI_ERROR (Status)) {
++    UnicodeSPrint (
++      Msg,
++      sizeof (Msg),
++      L"Last Action: Saved %u BIOS settings to Profile %u",
++      (UINT32)Blob->Count,
++      (UINT32)(Slot + 1)
++      );
++  } else {
++    UnicodeSPrint (
++      Msg,
++      sizeof (Msg),
++      L"Last Action: Failed to save Profile %u (%r)",
++      (UINT32)(Slot + 1),
++      Status
++      );
++  }
++
++  FreePool (Blob);
++  CfrRefreshProfileStatusStrings ();
++  HiiSetString (
++    mSetupMenuPrivate.HiiHandle,
++    STRING_TOKEN (STR_CFR_PROFILES_ACTION_STATUS),
++    Msg,
++    NULL
++    );
++}
++
++STATIC
++VOID
++CfrLoadProfileSlot (
++  IN UINTN  Slot
++  )
++{
++  CFR_PROFILE_BLOB  *Blob;
++  UINTN             DataSize;
++  UINTN             HeaderBytes;
++  EFI_STATUS        Status;
++  UINTN             ItemIdx;
++  UINTN             OptIdx;
++  UINTN             Applied;
++  CHAR16            Msg[144];
++
++  Blob = AllocateZeroPool (sizeof (*Blob));
++  if (Blob == NULL) {
++    return;
++  }
++
++  HeaderBytes = OFFSET_OF (CFR_PROFILE_BLOB, Items);
++  DataSize    = sizeof (*Blob);
++  Status      = gRT->GetVariable (
++                       (CHAR16 *)mProfileVarNames[Slot],
++                       &gEficorebootNvDataGuid,
++                       NULL,
++                       &DataSize,
++                       Blob
++                       );
++  if (EFI_ERROR (Status) ||
++      (DataSize < HeaderBytes) ||
++      (Blob->Magic != CFR_PROFILE_MAGIC) ||
++      (Blob->Count == 0) ||
++      (Blob->Count > CFR_MAX_TRACKED_OPTIONS) ||
++      (DataSize < HeaderBytes + ((UINTN)Blob->Count * sizeof (CFR_PROFILE_ITEM))))
++  {
++    UnicodeSPrint (
++      Msg,
++      sizeof (Msg),
++      L"Last Action: Profile %u is empty (save a profile first)",
++      (UINT32)(Slot + 1)
++      );
++    FreePool (Blob);
++    HiiSetString (
++      mSetupMenuPrivate.HiiHandle,
++      STRING_TOKEN (STR_CFR_PROFILES_ACTION_STATUS),
++      Msg,
++      NULL
++      );
++    return;
++  }
++
++  Applied = 0;
++  for (ItemIdx = 0; ItemIdx < Blob->Count; ItemIdx++) {
++    for (OptIdx = 0; OptIdx < mTrackedOptionCount; OptIdx++) {
++      if (mTrackedOptions[OptIdx].NameHash == Blob->Items[ItemIdx].NameHash) {
++        Status = gRT->SetVariable (
++                        mTrackedOptions[OptIdx].Name,
++                        &gEficorebootNvDataGuid,
++                        mTrackedOptions[OptIdx].Attributes,
++                        sizeof (UINT32),
++                        &Blob->Items[ItemIdx].Value
++                        );
++        if (!EFI_ERROR (Status)) {
++          Applied++;
++        }
++
++        break;
++      }
++    }
++  }
++
++  FreePool (Blob);
++  MysticLightStageSavedNvram ();
++
++  UnicodeSPrint (
++    Msg,
++    sizeof (Msg),
++    L"Last Action: Loaded %u settings from Profile %u (Exit Setup to reboot & apply)",
++    (UINT32)Applied,
++    (UINT32)(Slot + 1)
++    );
++  HiiSetString (
++    mSetupMenuPrivate.HiiHandle,
++    STRING_TOKEN (STR_CFR_PROFILES_ACTION_STATUS),
++    Msg,
++    NULL
++    );
++}
++
++STATIC
++VOID
++CfrClearProfileSlot (
++  IN UINTN  Slot
++  )
++{
++  CHAR16  Msg[128];
++
++  gRT->SetVariable (
++         (CHAR16 *)mProfileVarNames[Slot],
++         &gEficorebootNvDataGuid,
++         EFI_VARIABLE_NON_VOLATILE | EFI_VARIABLE_BOOTSERVICE_ACCESS,
++         0,
++         NULL
++         );
++  CfrRefreshProfileStatusStrings ();
++  UnicodeSPrint (
++    Msg,
++    sizeof (Msg),
++    L"Last Action: Cleared Profile %u",
++    (UINT32)(Slot + 1)
++    );
++  HiiSetString (
++    mSetupMenuPrivate.HiiHandle,
++    STRING_TOKEN (STR_CFR_PROFILES_ACTION_STATUS),
++    Msg,
++    NULL
++    );
++}
++
++STATIC
++VOID
++CfrRestoreAllFactoryDefaults (
++  VOID
++  )
++{
++  UINTN       Idx;
++  UINTN       Applied;
++  EFI_STATUS  Status;
++  CHAR16      Msg[144];
++
++  Applied = 0;
++  for (Idx = 0; Idx < mTrackedOptionCount; Idx++) {
++    Status = gRT->SetVariable (
++                    mTrackedOptions[Idx].Name,
++                    &gEficorebootNvDataGuid,
++                    mTrackedOptions[Idx].Attributes,
++                    sizeof (UINT32),
++                    &mTrackedOptions[Idx].DefaultValue
++                    );
++    if (!EFI_ERROR (Status)) {
++      Applied++;
++    }
++  }
++
++  MysticLightStageSavedNvram ();
++
++  UnicodeSPrint (
++    Msg,
++    sizeof (Msg),
++    L"Last Action: Restored all %u BIOS settings to Factory Defaults (Exit Setup to reboot)",
++    (UINT32)Applied
++    );
++  HiiSetString (
++    mSetupMenuPrivate.HiiHandle,
++    STRING_TOKEN (STR_CFR_PROFILES_ACTION_STATUS),
++    Msg,
++    NULL
++    );
++}
++
++EFI_STATUS
++EFIAPI
++CfrHandleProfileCallback (
++  IN  EFI_BROWSER_ACTION          Action,
++  IN  EFI_QUESTION_ID             QuestionId,
++  OUT EFI_BROWSER_ACTION_REQUEST  *ActionRequest
++  )
++{
++  if (ActionRequest != NULL) {
++    *ActionRequest = EFI_BROWSER_ACTION_REQUEST_NONE;
++  }
++
++  if (Action == EFI_BROWSER_ACTION_FORM_OPEN) {
++    if (QuestionId == CFR_ACTION_SAVE_PROFILE_1) {
++      CfrRefreshProfileStatusStrings ();
++    }
++
++    return EFI_SUCCESS;
++  }
++
++  if (Action == EFI_BROWSER_ACTION_CHANGING) {
++    return EFI_SUCCESS;
++  }
++
++  if (Action != EFI_BROWSER_ACTION_CHANGED) {
++    return EFI_UNSUPPORTED;
++  }
++
++  switch (QuestionId) {
++    case CFR_ACTION_SAVE_PROFILE_1:
++      CfrSaveProfileSlot (0);
++      break;
++    case CFR_ACTION_LOAD_PROFILE_1:
++      CfrLoadProfileSlot (0);
++      break;
++    case CFR_ACTION_CLEAR_PROFILE_1:
++      CfrClearProfileSlot (0);
++      break;
++    case CFR_ACTION_SAVE_PROFILE_2:
++      CfrSaveProfileSlot (1);
++      break;
++    case CFR_ACTION_LOAD_PROFILE_2:
++      CfrLoadProfileSlot (1);
++      break;
++    case CFR_ACTION_CLEAR_PROFILE_2:
++      CfrClearProfileSlot (1);
++      break;
++    case CFR_ACTION_SAVE_PROFILE_3:
++      CfrSaveProfileSlot (2);
++      break;
++    case CFR_ACTION_LOAD_PROFILE_3:
++      CfrLoadProfileSlot (2);
++      break;
++    case CFR_ACTION_CLEAR_PROFILE_3:
++      CfrClearProfileSlot (2);
++      break;
++    case CFR_ACTION_RESTORE_DEFAULTS:
++      CfrRestoreAllFactoryDefaults ();
++      break;
++    default:
++      return EFI_UNSUPPORTED;
++  }
++
++  return EFI_SUCCESS;
++}
++
++STATIC
++VOID
++CfrAppendProfilesSubForm (
++  IN VOID           *RootStartHandle,
++  IN UINTN          SubFormIndex,
++  IN EFI_STRING_ID  TitleToken
++  )
++{
++  EFI_FORM_ID         SubFormId;
++  VOID                *SubStartHandle;
++  VOID                *SubEndHandle;
++  EFI_IFR_GUID_LABEL  *SubStartLabel;
++  EFI_IFR_GUID_LABEL  *SubEndLabel;
++  CHAR16              *ProfilesTitle;
++  EFI_STATUS          Status;
++
++  if ((SubFormIndex >= CFR_MAX_SUBFORMS) || (mTrackedOptionCount == 0)) {
++    return;
++  }
++
++  ProfilesTitle = HiiGetString (
++                    mSetupMenuPrivate.HiiHandle,
++                    STRING_TOKEN (STR_CFR_PROFILES_TITLE),
++                    NULL
++                    );
++  if (ProfilesTitle != NULL) {
++    HiiSetString (mSetupMenuPrivate.HiiHandle, TitleToken, ProfilesTitle, NULL);
++    FreePool (ProfilesTitle);
++  }
++
++  SubFormId = (EFI_FORM_ID)(CFR_SUBFORM_ID_BASE + SubFormIndex);
++  HiiCreateGotoOpCode (
++    RootStartHandle,
++    SubFormId,
++    TitleToken,
++    STRING_TOKEN (STR_CFR_PROFILES_BANNER_HELP),
++    0,
++    (EFI_QUESTION_ID)(CFR_GOTO_QUESTION_BASE + SubFormIndex)
++    );
++
++  SubStartHandle = HiiAllocateOpCodeHandle ();
++  SubEndHandle   = HiiAllocateOpCodeHandle ();
++  if ((SubStartHandle == NULL) || (SubEndHandle == NULL)) {
++    if (SubStartHandle != NULL) {
++      HiiFreeOpCodeHandle (SubStartHandle);
++    }
++
++    if (SubEndHandle != NULL) {
++      HiiFreeOpCodeHandle (SubEndHandle);
++    }
++
++    return;
++  }
++
++  SubStartLabel = (EFI_IFR_GUID_LABEL *)HiiCreateGuidOpCode (
++                                          SubStartHandle,
++                                          &gEfiIfrTianoGuid,
++                                          NULL,
++                                          sizeof (EFI_IFR_GUID_LABEL)
++                                          );
++  SubEndLabel = (EFI_IFR_GUID_LABEL *)HiiCreateGuidOpCode (
++                                        SubEndHandle,
++                                        &gEfiIfrTianoGuid,
++                                        NULL,
++                                        sizeof (EFI_IFR_GUID_LABEL)
++                                        );
++  ASSERT ((SubStartLabel != NULL) && (SubEndLabel != NULL));
++  SubStartLabel->ExtendOpCode = EFI_IFR_EXTEND_OP_LABEL;
++  SubStartLabel->Number       = (UINT16)(LABEL_SUBFORM_START_BASE + SubFormIndex);
++  SubEndLabel->ExtendOpCode   = EFI_IFR_EXTEND_OP_LABEL;
++  SubEndLabel->Number         = (UINT16)(LABEL_SUBFORM_END_BASE + SubFormIndex);
++
++  CfrRefreshProfileStatusStrings ();
++
++  HiiCreateTextOpCode (
++    SubStartHandle,
++    STRING_TOKEN (STR_CFR_PROFILES_BANNER),
++    STRING_TOKEN (STR_CFR_PROFILES_BANNER_HELP),
++    STRING_TOKEN (STR_EMPTY_STRING)
++    );
++  HiiCreateTextOpCode (
++    SubStartHandle,
++    STRING_TOKEN (STR_CFR_PROFILES_ACTION_STATUS),
++    STRING_TOKEN (STR_CFR_PROFILES_BANNER_HELP),
++    STRING_TOKEN (STR_EMPTY_STRING)
++    );
++
++  {
++    STATIC CONST struct {
++      EFI_STRING_ID    StatusToken;
++      EFI_QUESTION_ID  SaveQid;
++      EFI_STRING_ID    SaveToken;
++      EFI_QUESTION_ID  LoadQid;
++      EFI_STRING_ID    LoadToken;
++      EFI_QUESTION_ID  ClearQid;
++      EFI_STRING_ID    ClearToken;
++    } SlotSpecs[CFR_PROFILE_SLOT_COUNT] = {
++      {
++        STRING_TOKEN (STR_CFR_PROFILE_1_STATUS),
++        CFR_ACTION_SAVE_PROFILE_1,  STRING_TOKEN (STR_CFR_SAVE_PROFILE_1),
++        CFR_ACTION_LOAD_PROFILE_1,  STRING_TOKEN (STR_CFR_LOAD_PROFILE_1),
++        CFR_ACTION_CLEAR_PROFILE_1, STRING_TOKEN (STR_CFR_CLEAR_PROFILE_1)
++      },
++      {
++        STRING_TOKEN (STR_CFR_PROFILE_2_STATUS),
++        CFR_ACTION_SAVE_PROFILE_2,  STRING_TOKEN (STR_CFR_SAVE_PROFILE_2),
++        CFR_ACTION_LOAD_PROFILE_2,  STRING_TOKEN (STR_CFR_LOAD_PROFILE_2),
++        CFR_ACTION_CLEAR_PROFILE_2, STRING_TOKEN (STR_CFR_CLEAR_PROFILE_2)
++      },
++      {
++        STRING_TOKEN (STR_CFR_PROFILE_3_STATUS),
++        CFR_ACTION_SAVE_PROFILE_3,  STRING_TOKEN (STR_CFR_SAVE_PROFILE_3),
++        CFR_ACTION_LOAD_PROFILE_3,  STRING_TOKEN (STR_CFR_LOAD_PROFILE_3),
++        CFR_ACTION_CLEAR_PROFILE_3, STRING_TOKEN (STR_CFR_CLEAR_PROFILE_3)
++      }
++    };
++    UINTN  Slot;
++
++    for (Slot = 0; Slot < CFR_PROFILE_SLOT_COUNT; Slot++) {
++      HiiCreateSubTitleOpCode (SubStartHandle, STRING_TOKEN (STR_EMPTY_STRING), 0, 0, 0);
++      HiiCreateTextOpCode (
++        SubStartHandle,
++        SlotSpecs[Slot].StatusToken,
++        STRING_TOKEN (STR_CFR_PROFILES_SLOT_HELP),
++        STRING_TOKEN (STR_EMPTY_STRING)
++        );
++      HiiCreateActionOpCode (
++        SubStartHandle,
++        SlotSpecs[Slot].SaveQid,
++        SlotSpecs[Slot].SaveToken,
++        STRING_TOKEN (STR_CFR_SAVE_PROFILE_HELP),
++        EFI_IFR_FLAG_CALLBACK,
++        0
++        );
++      HiiCreateActionOpCode (
++        SubStartHandle,
++        SlotSpecs[Slot].LoadQid,
++        SlotSpecs[Slot].LoadToken,
++        STRING_TOKEN (STR_CFR_LOAD_PROFILE_HELP),
++        EFI_IFR_FLAG_CALLBACK | EFI_IFR_FLAG_RESET_REQUIRED,
++        0
++        );
++      HiiCreateActionOpCode (
++        SubStartHandle,
++        SlotSpecs[Slot].ClearQid,
++        SlotSpecs[Slot].ClearToken,
++        STRING_TOKEN (STR_CFR_CLEAR_PROFILE_HELP),
++        EFI_IFR_FLAG_CALLBACK,
++        0
++        );
++    }
++  }
++
++  /* Global Factory Optimized Defaults Reset */
++  HiiCreateSubTitleOpCode (SubStartHandle, STRING_TOKEN (STR_EMPTY_STRING), 0, 0, 0);
++  HiiCreateActionOpCode (
++    SubStartHandle,
++    CFR_ACTION_RESTORE_DEFAULTS,
++    STRING_TOKEN (STR_CFR_RESTORE_ALL_DEFAULTS),
++    STRING_TOKEN (STR_CFR_RESTORE_ALL_HELP),
++    EFI_IFR_FLAG_CALLBACK | EFI_IFR_FLAG_RESET_REQUIRED,
++    0
++    );
++
++  Status = HiiUpdateForm (
++             mSetupMenuPrivate.HiiHandle,
++             &mSetupMenuFormsetGuid,
++             SubFormId,
++             SubStartHandle,
++             SubEndHandle
++             );
++  ASSERT_EFI_ERROR (Status);
++
++  HiiFreeOpCodeHandle (SubStartHandle);
++  HiiFreeOpCodeHandle (SubEndHandle);
++}
 +
 +STATIC
 +VOID
@@ -760,7 +1509,64 @@ index 6dc441f5c8..4472186eca 100644
  /**
    Produce variable and VARSTORE for CFR option name.
  
-@@ -624,6 +731,7 @@ CfrProcessNumericOption (
+@@ -456,6 +1253,14 @@ CfrProduceStorageForOption (
+     CfrQueueLockAtBoot (VariableCfrName);
+   }
+ 
++  CfrTrackWritableOption (
++    VariableCfrName,
++    CfrOptionDefaultValue,
++    CfrOptionLength,
++    OptionFlags,
++    VariableAttributes
++    );
++
+   FreePool (VariableCfrName);
+ 
+   //
+@@ -522,6 +1327,7 @@ CfrProcessFormOption (
+   EFI_STRING_ID       HiiFormNameStringId;
+   UINT8               *TempHiiBuffer;
+   UINTN               FormProcessedLength;
++  UINTN               DepScopeCount;
+ 
+   //
+   // Extract variable-length fields that follow the header
+@@ -549,14 +1355,13 @@ CfrProcessFormOption (
+   CfrConvertVarBinaryToStrings (CfrFormName, &HiiFormNameString, &HiiFormNameStringId);
+   FreePool (HiiFormNameString);
+ 
+-  if (Option->dependency_id) {
+-    CfrProduceHiiForDependency (
+-      StartOpCodeHandle,
+-      CFR_COMPONENT_START + Option->dependency_id,
+-      DepValues,
+-      NumDepValues
+-      );
+-  }
++  CfrRecordDepNode (Option->object_id, Option->dependency_id, DepValues, NumDepValues);
++  DepScopeCount = CfrOpenDependencyChain (
++                    StartOpCodeHandle,
++                    Option->dependency_id,
++                    DepValues,
++                    NumDepValues
++                    );
+ 
+   if (Option->flags & CFR_OPTFLAG_SUPPRESS) {
+     CfrProduceHiiForFlags (StartOpCodeHandle, EFI_IFR_SUPPRESS_IF_OP);
+@@ -583,9 +1388,10 @@ CfrProcessFormOption (
+     ASSERT (TempHiiBuffer != NULL);
+   }
+ 
+-  if (Option->dependency_id) {
++  while (DepScopeCount > 0) {
+     TempHiiBuffer = HiiCreateEndOpCode (StartOpCodeHandle);
+     ASSERT (TempHiiBuffer != NULL);
++    DepScopeCount--;
+   }
+ 
+   *ProcessedLength += FormProcessedLength;
+@@ -624,6 +1430,7 @@ CfrProcessNumericOption (
    CFR_VARBINARY   *CfrEnumUiString;
    CHAR16          *HiiEnumStrings;
    EFI_STRING_ID   HiiEnumStringsId;
@@ -768,7 +1574,7 @@ index 6dc441f5c8..4472186eca 100644
  
    //
    // Extract variable-length fields that follow the header
-@@ -671,18 +779,26 @@ CfrProcessNumericOption (
+@@ -671,18 +1478,26 @@ CfrProcessNumericOption (
      );
  
    QuestionFlags = EFI_IFR_FLAG_RESET_REQUIRED;
@@ -803,7 +1609,7 @@ index 6dc441f5c8..4472186eca 100644
  
    if (Option->flags & CFR_OPTFLAG_SUPPRESS) {
      CfrProduceHiiForFlags (StartOpCodeHandle, EFI_IFR_SUPPRESS_IF_OP);
-@@ -819,9 +935,10 @@ CfrProcessNumericOption (
+@@ -819,9 +1634,10 @@ CfrProcessNumericOption (
      ASSERT (TempHiiBuffer != NULL);
    }
  
@@ -815,7 +1621,48 @@ index 6dc441f5c8..4472186eca 100644
    }
  
    if (OptionOpCodeHandle != NULL) {
-@@ -1033,8 +1150,86 @@ CfrProcessCharacterOption (
+@@ -865,6 +1681,7 @@ CfrProcessCharacterOption (
+   UINT8           QuestionFlags;
+   VOID            *DefaultOpCodeHandle;
+   UINT8           *TempHiiBuffer;
++  UINTN           DepScopeCount;
+ 
+   //
+   // Extract variable-length fields that follow the header
+@@ -942,14 +1759,13 @@ CfrProcessCharacterOption (
+     }
+   }
+ 
+-  if (Option->dependency_id) {
+-    CfrProduceHiiForDependency (
+-      StartOpCodeHandle,
+-      CFR_COMPONENT_START + Option->dependency_id,
+-      DepValues,
+-      NumDepValues
+-      );
+-  }
++  CfrRecordDepNode (Option->object_id, Option->dependency_id, DepValues, NumDepValues);
++  DepScopeCount = CfrOpenDependencyChain (
++                    StartOpCodeHandle,
++                    Option->dependency_id,
++                    DepValues,
++                    NumDepValues
++                    );
+ 
+   if (Option->flags & CFR_OPTFLAG_SUPPRESS) {
+     CfrProduceHiiForFlags (StartOpCodeHandle, EFI_IFR_SUPPRESS_IF_OP);
+@@ -1024,17 +1840,96 @@ CfrProcessCharacterOption (
+     ASSERT (TempHiiBuffer != NULL);
+   }
+ 
+-  if (Option->dependency_id) {
++  while (DepScopeCount > 0) {
+     TempHiiBuffer = HiiCreateEndOpCode (StartOpCodeHandle);
+     ASSERT (TempHiiBuffer != NULL);
++    DepScopeCount--;
+   }
+ 
+   ASSERT (OptionProcessedLength == Option->size);
    *ProcessedLength += Option->size;
  }
  
@@ -903,7 +1750,7 @@ index 6dc441f5c8..4472186eca 100644
  
  **/
  VOID
-@@ -1043,131 +1238,176 @@ CfrCreateRuntimeComponents (
+@@ -1043,131 +1938,186 @@ CfrCreateRuntimeComponents (
    VOID
    )
  {
@@ -928,7 +1775,8 @@ index 6dc441f5c8..4472186eca 100644
 -  //
 -  StartOpCodeHandle = HiiAllocateOpCodeHandle ();
 -  ASSERT (StartOpCodeHandle != NULL);
-+  mCfrDepNodeCount = 0;
++  mCfrDepNodeCount    = 0;
++  mTrackedOptionCount = 0;
 +  MysticLightResetQuestions ();
  
 -  EndOpCodeHandle = HiiAllocateOpCodeHandle ();
@@ -1163,6 +2011,15 @@ index 6dc441f5c8..4472186eca 100644
 -  //
 -  // Submit updates
 -  //
++  if ((SubFormIndex < CFR_MAX_SUBFORMS) && (mTrackedOptionCount > 0)) {
++    CfrAppendProfilesSubForm (
++      RootStartHandle,
++      SubFormIndex,
++      mSubFormTitleTokens[SubFormIndex]
++      );
++    SubFormIndex++;
++  }
++
    Status = HiiUpdateForm (
               mSetupMenuPrivate.HiiHandle,
               &mSetupMenuFormsetGuid,
@@ -1180,7 +2037,7 @@ index 6dc441f5c8..4472186eca 100644
 +  HiiFreeOpCodeHandle (RootEndHandle);
  }
 diff --git i/UefiPayloadPkg/CfrSetupMenuDxe/SetupMenuHii.c w/UefiPayloadPkg/CfrSetupMenuDxe/SetupMenuHii.c
-index e725894a40..8841f350bf 100644
+index e725894a40..ce4a222242 100644
 --- i/UefiPayloadPkg/CfrSetupMenuDxe/SetupMenuHii.c
 +++ w/UefiPayloadPkg/CfrSetupMenuDxe/SetupMenuHii.c
 @@ -13,6 +13,7 @@
@@ -1191,18 +2048,183 @@ index e725894a40..8841f350bf 100644
  #include <Library/UefiHiiServicesLib.h>
  #include <Library/UefiLib.h>
  #include <Library/UefiBootServicesTableLib.h>
-@@ -264,6 +265,10 @@ SetupMenuRouteConfig (
- 
-   ASSERT_EFI_ERROR (Status);
- 
-+  if (!EFI_ERROR (Status) && (StrnCmp (VariableName, L"mystic_", 7) == 0)) {
-+    MysticLightStageSavedNvram ();
+@@ -89,27 +90,42 @@ ConvertHiiConfigStringToVariableString (
+   // Find the start and length of variable name in stringified hex
+   //
+   ConfigStringNameStart = StrStr (ConfigStringNameStart, L"&NAME=");
+-  ASSERT (ConfigStringNameStart != NULL);
++  if (ConfigStringNameStart == NULL) {
++    return NULL;
 +  }
 +
+   ConfigStringNameStart += StrLen (L"&NAME=");
+ 
+   ConfigStringNameEnd = StrStr (ConfigStringNameStart, L"&");
+-  ASSERT (ConfigStringNameEnd != NULL);
++  if (ConfigStringNameEnd == NULL) {
++    return NULL;
++  }
+ 
+   ConfigStringNameLengthChars = ConfigStringNameEnd - ConfigStringNameStart;
++  if ((ConfigStringNameLengthChars == 0) || ((ConfigStringNameLengthChars % 4) != 0)) {
++    return NULL;
++  }
+ 
+   //
+   // Convert stringified hex to bytes, then fixup to endian-correct string
+   //
+-  ConvertStringLengthBytes = ConfigStringNameLengthChars / 2;
++  ConvertStringLengthBytes  = ConfigStringNameLengthChars / 2;
+   VariableStringLengthChars = ConvertStringLengthBytes / 2;
+-  VariableString = AllocatePool (ConvertStringLengthBytes + sizeof (CHAR16));
++  VariableString            = AllocatePool (ConvertStringLengthBytes + sizeof (CHAR16));
++  if (VariableString == NULL) {
++    return NULL;
++  }
++
+   Status = StrHexToBytes (
+              ConfigStringNameStart,
+              ConfigStringNameLengthChars,
+              (UINT8 *)VariableString,
+              ConvertStringLengthBytes
+              );
+-  ASSERT_EFI_ERROR (Status);
++  if (EFI_ERROR (Status)) {
++    FreePool (VariableString);
++    return NULL;
++  }
+ 
+   VariableString[VariableStringLengthChars] = 0;
+ 
+@@ -164,13 +180,26 @@ SetupMenuExtractConfig (
+ 
+   // Get variable
+   VariableName = ConvertHiiConfigStringToVariableString (Request);
+-  Status = GetVariable2 (
+-             VariableName,
+-             &gEficorebootNvDataGuid,
+-             &VariableOption,
+-             &DataSize
+-             );
+-  ASSERT_EFI_ERROR (Status);
++  if (VariableName == NULL) {
++    return EFI_INVALID_PARAMETER;
++  }
++
++  VariableOption = NULL;
++  DataSize       = 0;
++  Status         = GetVariable2 (
++                     VariableName,
++                     &gEficorebootNvDataGuid,
++                     &VariableOption,
++                     &DataSize
++                     );
++  if (EFI_ERROR (Status) || (VariableOption == NULL)) {
++    FreePool (VariableName);
++    if (VariableOption != NULL) {
++      FreePool (VariableOption);
++    }
++
++    return EFI_ERROR (Status) ? Status : EFI_NOT_FOUND;
++  }
+ 
+   // Use HII helper to convert variable data to config
+   Status = gHiiConfigRouting->BlockToConfig (
+@@ -181,12 +210,9 @@ SetupMenuExtractConfig (
+                                 Results,
+                                 Progress
+                                 );
+-  ASSERT_EFI_ERROR (Status);
+ 
    FreePool (VariableName);
-   if (VariableOption != NULL) {
-     FreePool (VariableOption);
-@@ -299,5 +304,56 @@ SetupMenuCallback (
+-  if (VariableOption != NULL) {
+-    FreePool (VariableOption);
+-  }
++  FreePool (VariableOption);
+ 
+   return Status;
+ }
+@@ -230,25 +256,43 @@ SetupMenuRouteConfig (
+ 
+   // Get variable
+   VariableName = ConvertHiiConfigStringToVariableString (Configuration);
+-  Status = GetVariable3 (
+-             VariableName,
+-             &gEficorebootNvDataGuid,
+-             &VariableOption,
+-             &DataSize,
+-             &Attributes
+-             );
+-  ASSERT_EFI_ERROR (Status);
++  if (VariableName == NULL) {
++    return EFI_INVALID_PARAMETER;
++  }
++
++  VariableOption = NULL;
++  DataSize       = 0;
++  Attributes     = 0;
++  Status         = GetVariable3 (
++                     VariableName,
++                     &gEficorebootNvDataGuid,
++                     &VariableOption,
++                     &DataSize,
++                     &Attributes
++                     );
++  if (EFI_ERROR (Status) || (VariableOption == NULL)) {
++    FreePool (VariableName);
++    if (VariableOption != NULL) {
++      FreePool (VariableOption);
++    }
++
++    return EFI_ERROR (Status) ? Status : EFI_NOT_FOUND;
++  }
+ 
+   // Use HII helper to convert updated config to variable data
+   TempDataSize = DataSize;
+-  Status = gHiiConfigRouting->ConfigToBlock (
+-                                gHiiConfigRouting,
+-                                Configuration,
+-                                VariableOption,
+-                                &TempDataSize,
+-                                Progress
+-                                );
+-  ASSERT_EFI_ERROR (Status);
++  Status       = gHiiConfigRouting->ConfigToBlock (
++                                      gHiiConfigRouting,
++                                      Configuration,
++                                      VariableOption,
++                                      &TempDataSize,
++                                      Progress
++                                      );
++  if (EFI_ERROR (Status)) {
++    FreePool (VariableName);
++    FreePool (VariableOption);
++    return Status;
++  }
+ 
+   // Set variable
+   Status = gRT->SetVariable (
+@@ -262,12 +306,15 @@ SetupMenuRouteConfig (
+     Status = EFI_SUCCESS;
+   }
+ 
+-  ASSERT_EFI_ERROR (Status);
++  if (!EFI_ERROR (Status) &&
++      ((StrnCmp (VariableName, L"mystic_", 7) == 0) ||
++       (StrnCmp (VariableName, L"dram_rgb_", 9) == 0)))
++  {
++    MysticLightStageSavedNvram ();
++  }
+ 
+   FreePool (VariableName);
+-  if (VariableOption != NULL) {
+-    FreePool (VariableOption);
+-  }
++  FreePool (VariableOption);
+ 
+   return Status;
+ }
+@@ -299,5 +346,60 @@ SetupMenuCallback (
    OUT EFI_BROWSER_ACTION_REQUEST             *ActionRequest
    )
  {
@@ -1214,6 +2236,10 @@ index e725894a40..8841f350bf 100644
 +  }
 +
 +  *ActionRequest = EFI_BROWSER_ACTION_REQUEST_NONE;
++
++  if (CfrHandlesProfileQuestion (QuestionId)) {
++    return CfrHandleProfileCallback (Action, QuestionId, ActionRequest);
++  }
 +
 +  if (!MysticLightHandlesQuestion (QuestionId)) {
 +    return EFI_UNSUPPORTED;
@@ -1261,10 +2287,10 @@ index e725894a40..8841f350bf 100644
 +  return EFI_UNSUPPORTED;
  }
 diff --git i/UefiPayloadPkg/CfrSetupMenuDxe/SetupMenuNVDataStruc.h w/UefiPayloadPkg/CfrSetupMenuDxe/SetupMenuNVDataStruc.h
-index 1e3b2a80e1..e8a84858e7 100644
+index 1e3b2a80e1..918d2e0857 100644
 --- i/UefiPayloadPkg/CfrSetupMenuDxe/SetupMenuNVDataStruc.h
 +++ w/UefiPayloadPkg/CfrSetupMenuDxe/SetupMenuNVDataStruc.h
-@@ -14,9 +14,16 @@
+@@ -14,9 +14,28 @@
      0x93E6FCD9, 0x8E17, 0x43DF, { 0xB7, 0xF0, 0x91, 0x3E, 0x58, 0xB1, 0xA7, 0x89 } \
    }
  
@@ -1282,14 +2308,26 @@ index 1e3b2a80e1..e8a84858e7 100644
 +#define LABEL_SUBFORM_END_BASE    0x0300
 +#define CFR_GOTO_QUESTION_BASE    0x0400
 +
++#define CFR_PROFILE_SLOT_COUNT        3
++#define CFR_ACTION_SAVE_PROFILE_1     0x0601
++#define CFR_ACTION_LOAD_PROFILE_1     0x0602
++#define CFR_ACTION_CLEAR_PROFILE_1    0x0603
++#define CFR_ACTION_SAVE_PROFILE_2     0x0604
++#define CFR_ACTION_LOAD_PROFILE_2     0x0605
++#define CFR_ACTION_CLEAR_PROFILE_2    0x0606
++#define CFR_ACTION_SAVE_PROFILE_3     0x0607
++#define CFR_ACTION_LOAD_PROFILE_3     0x0608
++#define CFR_ACTION_CLEAR_PROFILE_3    0x0609
++#define CFR_ACTION_RESTORE_DEFAULTS   0x060A
++
 +#define CFR_COMPONENT_START       0x1000
  
  #endif
 diff --git i/UefiPayloadPkg/CfrSetupMenuDxe/SetupMenuStrings.uni w/UefiPayloadPkg/CfrSetupMenuDxe/SetupMenuStrings.uni
-index 708e224e5f..73171e9d79 100644
+index 708e224e5f..471f012f34 100644
 --- i/UefiPayloadPkg/CfrSetupMenuDxe/SetupMenuStrings.uni
 +++ w/UefiPayloadPkg/CfrSetupMenuDxe/SetupMenuStrings.uni
-@@ -5,16 +5,35 @@
+@@ -5,16 +5,80 @@
  #langdef   en-US "English"
  #langdef   fr-FR "Français"
  
@@ -1337,6 +2375,51 @@ index 708e224e5f..73171e9d79 100644
 +#string STR_CFR_SUBFORM_13_TITLE #language en-US  ""
 +#string STR_CFR_SUBFORM_14_TITLE #language en-US  ""
 +#string STR_CFR_SUBFORM_15_TITLE #language en-US  ""
++
++#string STR_CFR_PROFILES_TITLE         #language en-US  "BIOS Profiles & Factory Reset"
++                                       #language fr-FR  "BIOS Profiles & Factory Reset"
++#string STR_CFR_PROFILES_BANNER        #language en-US  "Save/Load up to 3 full BIOS profiles in flash NVRAM, or reset all categories to defaults"
++                                       #language fr-FR  "Save/Load up to 3 full BIOS profiles in flash NVRAM, or reset all categories to defaults"
++#string STR_CFR_PROFILES_BANNER_HELP   #language en-US  "Profiles snapshot every hardware category (Performance, Memory, Smart Fan IV, Mystic Light & DRAM RGB, Power, Devices, Platform, and Security) into persistent flash NVRAM."
++                                       #language fr-FR  "Profiles snapshot every hardware category into persistent flash NVRAM."
++#string STR_CFR_PROFILES_ACTION_STATUS #language en-US  "Last Action: Ready"
++                                       #language fr-FR  "Last Action: Ready"
++#string STR_CFR_PROFILES_SLOT_HELP     #language en-US  "Live flash NVRAM status of this persistent BIOS configuration profile slot."
++                                       #language fr-FR  "Live flash NVRAM status of this persistent BIOS configuration profile slot."
++#string STR_CFR_PROFILE_1_STATUS       #language en-US  "Profile Slot 1: Empty"
++                                       #language fr-FR  "Profile Slot 1: Empty"
++#string STR_CFR_PROFILE_2_STATUS       #language en-US  "Profile Slot 2: Empty"
++                                       #language fr-FR  "Profile Slot 2: Empty"
++#string STR_CFR_PROFILE_3_STATUS       #language en-US  "Profile Slot 3: Empty"
++                                       #language fr-FR  "Profile Slot 3: Empty"
++#string STR_CFR_SAVE_PROFILE_1         #language en-US  "Save Current BIOS Settings -> Profile 1"
++                                       #language fr-FR  "Save Current BIOS Settings -> Profile 1"
++#string STR_CFR_LOAD_PROFILE_1         #language en-US  "Load BIOS Settings <- Profile 1"
++                                       #language fr-FR  "Load BIOS Settings <- Profile 1"
++#string STR_CFR_CLEAR_PROFILE_1        #language en-US  "Clear Profile 1"
++                                       #language fr-FR  "Clear Profile 1"
++#string STR_CFR_SAVE_PROFILE_2         #language en-US  "Save Current BIOS Settings -> Profile 2"
++                                       #language fr-FR  "Save Current BIOS Settings -> Profile 2"
++#string STR_CFR_LOAD_PROFILE_2         #language en-US  "Load BIOS Settings <- Profile 2"
++                                       #language fr-FR  "Load BIOS Settings <- Profile 2"
++#string STR_CFR_CLEAR_PROFILE_2        #language en-US  "Clear Profile 2"
++                                       #language fr-FR  "Clear Profile 2"
++#string STR_CFR_SAVE_PROFILE_3         #language en-US  "Save Current BIOS Settings -> Profile 3"
++                                       #language fr-FR  "Save Current BIOS Settings -> Profile 3"
++#string STR_CFR_LOAD_PROFILE_3         #language en-US  "Load BIOS Settings <- Profile 3"
++                                       #language fr-FR  "Load BIOS Settings <- Profile 3"
++#string STR_CFR_CLEAR_PROFILE_3        #language en-US  "Clear Profile 3"
++                                       #language fr-FR  "Clear Profile 3"
++#string STR_CFR_RESTORE_ALL_DEFAULTS   #language en-US  "Restore All BIOS Categories to Factory Optimized Defaults"
++                                       #language fr-FR  "Restore All BIOS Categories to Factory Optimized Defaults"
++#string STR_CFR_SAVE_PROFILE_HELP      #language en-US  "Snapshot all saved BIOS Setup settings across every category into this flash NVRAM profile slot."
++                                       #language fr-FR  "Snapshot all saved BIOS Setup settings into this flash NVRAM profile slot."
++#string STR_CFR_LOAD_PROFILE_HELP      #language en-US  "Apply all BIOS settings stored in this profile slot to NVRAM (exit Setup to reboot and apply)."
++                                       #language fr-FR  "Apply all BIOS settings stored in this profile slot to NVRAM."
++#string STR_CFR_CLEAR_PROFILE_HELP     #language en-US  "Erase this saved BIOS profile slot from flash NVRAM."
++                                       #language fr-FR  "Erase this saved BIOS profile slot from flash NVRAM."
++#string STR_CFR_RESTORE_ALL_HELP       #language en-US  "Reset every BIOS Setup setting across all categories back to factory optimized defaults (exit Setup to reboot and apply)."
++                                       #language fr-FR  "Reset every BIOS Setup setting across all categories back to factory optimized defaults."
 diff --git i/UefiPayloadPkg/CfrSetupMenuDxe/SetupMenuVfr.Vfr w/UefiPayloadPkg/CfrSetupMenuDxe/SetupMenuVfr.Vfr
 index 725c7682be..f8856c7f98 100644
 --- i/UefiPayloadPkg/CfrSetupMenuDxe/SetupMenuVfr.Vfr
@@ -1567,10 +2650,10 @@ index 0000000000..f49eba6a64
 +  );
 diff --git i/UefiPayloadPkg/Library/MysticLightLib/MysticLightLib.c w/UefiPayloadPkg/Library/MysticLightLib/MysticLightLib.c
 new file mode 100644
-index 0000000000..e23d2af0c2
+index 0000000000..f4a50062c0
 --- /dev/null
 +++ w/UefiPayloadPkg/Library/MysticLightLib/MysticLightLib.c
-@@ -0,0 +1,1534 @@
+@@ -0,0 +1,1548 @@
 +/** @file
 +  MSI Mystic Light USB HID RGB Controller (1462:7d98) library for POST init
 +  and zero-flash-wear live LED preview inside BIOS Setup.
@@ -2482,8 +3565,12 @@ index 0000000000..e23d2af0c2
 +      break;
 +    }
 +
-+    MysticEneRegWrite (Base, ENE_DRAM_UNMAPPED_ADDR, ENE_REG_SLOT_INDEX, Slot);
-+    MysticEneRegWrite (Base, ENE_DRAM_UNMAPPED_ADDR, ENE_REG_I2C_ADDRESS, (UINT8)(Target << 1));
++    if (!MysticEneRegWrite (Base, ENE_DRAM_UNMAPPED_ADDR, ENE_REG_SLOT_INDEX, Slot) ||
++        !MysticEneRegWrite (Base, ENE_DRAM_UNMAPPED_ADDR, ENE_REG_I2C_ADDRESS, (UINT8)(Target << 1)))
++    {
++      break;
++    }
++
 +    Target++;
 +  }
 +
@@ -2695,11 +3782,21 @@ index 0000000000..e23d2af0c2
 +                       (CurSpeed == Plan.EneSpeed) &&
 +                       (CurDir == Plan.EneDirection));
 +      if (Same && Plan.WriteColors) {
++        UINT16  LastBase;
++        UINT8   RLast;
++        UINT8   BLast;
++        UINT8   GLast;
++
++        LastBase = (UINT16)(mDramModules[Idx].EffectReg + 3U * (mDramModules[Idx].LedCount - 1U));
 +        if (MysticEneRegRead (SmbusBase, mDramModules[Idx].Addr, mDramModules[Idx].EffectReg + 0, &R0) &&
 +            MysticEneRegRead (SmbusBase, mDramModules[Idx].Addr, mDramModules[Idx].EffectReg + 1, &B0) &&
-+            MysticEneRegRead (SmbusBase, mDramModules[Idx].Addr, mDramModules[Idx].EffectReg + 2, &G0))
++            MysticEneRegRead (SmbusBase, mDramModules[Idx].Addr, mDramModules[Idx].EffectReg + 2, &G0) &&
++            MysticEneRegRead (SmbusBase, mDramModules[Idx].Addr, LastBase + 0, &RLast) &&
++            MysticEneRegRead (SmbusBase, mDramModules[Idx].Addr, LastBase + 1, &BLast) &&
++            MysticEneRegRead (SmbusBase, mDramModules[Idx].Addr, LastBase + 2, &GLast))
 +        {
-+          Same = (BOOLEAN)((R0 == Plan.Red) && (B0 == Plan.Blue) && (G0 == Plan.Green));
++          Same = (BOOLEAN)((R0 == Plan.Red) && (B0 == Plan.Blue) && (G0 == Plan.Green) &&
++                           (RLast == Plan.Red) && (BLast == Plan.Blue) && (GLast == Plan.Green));
 +        } else {
 +          Same = FALSE;
 +        }
@@ -3205,13 +4302,114 @@ index 0000000000..7ffe0c95b0
 +  }
 +}
 diff --git i/UefiPayloadPkg/Library/PlatformBootManagerLib/PlatformBootManager.c w/UefiPayloadPkg/Library/PlatformBootManagerLib/PlatformBootManager.c
-index 4117f4c214..464401fe48 100644
+index 4117f4c214..da98ca1588 100644
 --- i/UefiPayloadPkg/Library/PlatformBootManagerLib/PlatformBootManager.c
 +++ w/UefiPayloadPkg/Library/PlatformBootManagerLib/PlatformBootManager.c
-@@ -413,6 +413,107 @@ PlatformRegisterBootManagerEntryNotifyCallback (
+@@ -279,9 +279,16 @@ PlatformRegisterFvBootOption (
+   EfiBootManagerFreeLoadOptions (BootOptions, BootOptionCount);
+ }
+ 
+-EFI_HANDLE BootManagerEntryNotifyHandle1;
+-EFI_HANDLE BootManagerEntryNotifyHandle2;
+-EFI_HANDLE BootManagerContinueNotifyHandle;
++STATIC CONST UINT16  mSetupEntryScanCodes[] = {
++  SCAN_DELETE,
++  SCAN_F2,
++  SCAN_F11,
++  SCAN_ESC,
++  SCAN_DOWN
++};
++
++EFI_HANDLE  mBootManagerEntryNotifyHandles[ARRAY_SIZE (mSetupEntryScanCodes)];
++EFI_HANDLE  BootManagerContinueNotifyHandle;
+ 
+ VOID
+ PlatformUnregisterBootManagerEntryNotifyCallback (
+@@ -290,6 +297,7 @@ PlatformUnregisterBootManagerEntryNotifyCallback (
+ {
+   EFI_STATUS                         Status;
+   EFI_SIMPLE_TEXT_INPUT_EX_PROTOCOL  *SimpleEx;
++  UINTN                              Index;
+ 
+   Status = gBS->LocateProtocol (
+                   &gEfiSimpleTextInputExProtocolGuid,
+@@ -297,9 +305,17 @@ PlatformUnregisterBootManagerEntryNotifyCallback (
+                   (VOID **)&SimpleEx
+                   );
+   if (!EFI_ERROR (Status)) {
+-    Status = SimpleEx->UnregisterKeyNotify (SimpleEx, BootManagerEntryNotifyHandle1);
+-    Status = SimpleEx->UnregisterKeyNotify (SimpleEx, BootManagerEntryNotifyHandle2);
+-    Status = SimpleEx->UnregisterKeyNotify (SimpleEx, BootManagerContinueNotifyHandle);
++    for (Index = 0; Index < ARRAY_SIZE (mBootManagerEntryNotifyHandles); Index++) {
++      if (mBootManagerEntryNotifyHandles[Index] != NULL) {
++        SimpleEx->UnregisterKeyNotify (SimpleEx, mBootManagerEntryNotifyHandles[Index]);
++        mBootManagerEntryNotifyHandles[Index] = NULL;
++      }
++    }
++
++    if (BootManagerContinueNotifyHandle != NULL) {
++      SimpleEx->UnregisterKeyNotify (SimpleEx, BootManagerContinueNotifyHandle);
++      BootManagerContinueNotifyHandle = NULL;
++    }
    }
  }
  
+@@ -373,28 +389,14 @@ PlatformRegisterBootManagerEntryNotifyCallback (
+   KeyData.KeyState.KeyShiftState  = 0;
+   KeyData.KeyState.KeyToggleState = 0;
+ 
+-  if (FixedPcdGetBool (PcdBootManagerEscape)) {
+-    KeyData.Key.ScanCode = SCAN_ESC;
+-  } else {
+-    KeyData.Key.ScanCode = SCAN_F2;
+-  }
+-
+-  Status = SimpleEx->RegisterKeyNotify (
+-                       SimpleEx,
+-                       &KeyData,
+-                       BootManagerEntryNotifyCallback,
+-                       &BootManagerEntryNotifyHandle1
+-                       );
+-
+-  KeyData.Key.ScanCode = SCAN_DOWN;
+-
+-  if (!EFI_ERROR (Status)) {
+-    Status = SimpleEx->RegisterKeyNotify (
+-                         SimpleEx,
+-                         &KeyData,
+-                         BootManagerEntryNotifyCallback,
+-                         &BootManagerEntryNotifyHandle2
+-                         );
++  for (UINTN Index = 0; Index < ARRAY_SIZE (mSetupEntryScanCodes); Index++) {
++    KeyData.Key.ScanCode = mSetupEntryScanCodes[Index];
++    SimpleEx->RegisterKeyNotify (
++                SimpleEx,
++                &KeyData,
++                BootManagerEntryNotifyCallback,
++                &mBootManagerEntryNotifyHandles[Index]
++                );
+   }
+ 
+   //
+@@ -403,14 +405,113 @@ PlatformRegisterBootManagerEntryNotifyCallback (
+   KeyData.Key.ScanCode    = SCAN_NULL;
+   KeyData.Key.UnicodeChar = CHAR_CARRIAGE_RETURN;
+ 
+-  if (!EFI_ERROR (Status)) {
+-    Status = SimpleEx->RegisterKeyNotify (
+-                         SimpleEx,
+-                         &KeyData,
+-                         BootManagerContinueNotifyCallback,
+-                         &BootManagerContinueNotifyHandle
+-                         );
++  SimpleEx->RegisterKeyNotify (
++              SimpleEx,
++              &KeyData,
++              BootManagerContinueNotifyCallback,
++              &BootManagerContinueNotifyHandle
++              );
++}
++
 +/**
 +  Sync PcdPlatformBootTimeOut from the coreboot CFR "boot_timeout_sec" variable
 +  so changes in BIOS Setup (and the fast 1-second default) take effect even
@@ -3239,7 +4437,7 @@ index 4117f4c214..464401fe48 100644
 +                      );
 +  if (EFI_ERROR (Status) || (DataSize == 0) || (RawTimeout > 60)) {
 +    return;
-+  }
+   }
 +
 +  NewTimeout = (UINT16)RawTimeout;
 +  if (PcdGet16 (PcdPlatformBootTimeOut) != NewTimeout) {
@@ -3311,12 +4509,14 @@ index 4117f4c214..464401fe48 100644
 +  }
 +
 +  FreePool (HandleBuffer);
-+}
-+
- /**
-   Do the platform specific action before the console is connected.
+ }
  
-@@ -434,6 +535,8 @@ PlatformBootManagerBeforeConsole (
+ /**
+@@ -430,10 +531,11 @@ PlatformBootManagerBeforeConsole (
+   EFI_STATUS                    Status;
+   EFI_INPUT_KEY                 Enter;
+   EFI_INPUT_KEY                 CustomKey;
+-  EFI_INPUT_KEY                 Down;
    EFI_BOOT_MANAGER_LOAD_OPTION  BootOption;
    BOOLEAN                       ConsoleInitialized;
  
@@ -3325,7 +4525,54 @@ index 4117f4c214..464401fe48 100644
    //
    // Register ENTER as CONTINUE key
    //
-@@ -533,14 +636,19 @@ PlatformBootManagerAfterConsole (
+@@ -441,31 +543,23 @@ PlatformBootManagerBeforeConsole (
+   Enter.UnicodeChar = CHAR_CARRIAGE_RETURN;
+   EfiBootManagerRegisterContinueKeyOption (0, &Enter, NULL);
+ 
+-  if (FixedPcdGetBool (PcdBootManagerEscape)) {
+-    //
+-    // Map Esc to Boot Manager Menu
+-    //
+-    CustomKey.ScanCode    = SCAN_ESC;
+-    CustomKey.UnicodeChar = CHAR_NULL;
+-  } else {
+-    //
+-    // Map Esc to Boot Manager Menu
+-    //
+-    CustomKey.ScanCode    = SCAN_F2;
+-    CustomKey.UnicodeChar = CHAR_NULL;
++  //
++  // Register universal desktop & MSI BIOS Setup / Boot Menu hotkeys:
++  // DEL, F2, F11, ESC, and DOWN (for serial terminals without function keys).
++  //
++  EfiBootManagerGetBootManagerMenu (&BootOption);
++  CustomKey.UnicodeChar = CHAR_NULL;
++  for (UINTN Index = 0; Index < ARRAY_SIZE (mSetupEntryScanCodes); Index++) {
++    CustomKey.ScanCode = mSetupEntryScanCodes[Index];
++    EfiBootManagerAddKeyOptionVariable (
++      NULL,
++      (UINT16)BootOption.OptionNumber,
++      0,
++      &CustomKey,
++      NULL
++      );
+   }
+ 
+-  EfiBootManagerGetBootManagerMenu (&BootOption);
+-  EfiBootManagerAddKeyOptionVariable (NULL, (UINT16)BootOption.OptionNumber, 0, &CustomKey, NULL);
+-
+-  //
+-  // Also add Down key to Boot Manager Menu since some serial terminals don't support F2 key.
+-  //
+-  Down.ScanCode    = SCAN_DOWN;
+-  Down.UnicodeChar = CHAR_NULL;
+-  EfiBootManagerGetBootManagerMenu (&BootOption);
+-  EfiBootManagerAddKeyOptionVariable (NULL, (UINT16)BootOption.OptionNumber, 0, &Down, NULL);
+-
+   //
+   // Process update capsules that don't contain embedded drivers.
+   //
+@@ -533,14 +627,19 @@ PlatformBootManagerAfterConsole (
    //
    if (BootSplashRequiresConnect ()) {
      EfiBootManagerConnectAll ();
@@ -3345,6 +4592,64 @@ index 4117f4c214..464401fe48 100644
    //
    // Active BOOT_ON_FLASH_UPDATE mode means that at least one capsule has been
    // discovered by a bootloader and passed for further processing into EDK which
+@@ -599,42 +698,22 @@ PlatformBootManagerAfterConsole (
+     return;
+   }
+ 
+-  if (FixedPcdGetBool (PcdBootManagerEscape)) {
+-    if (FixedPcdGetBool (PcdSerialTerminalPrintEnabled)) {
+-      Print (
+-        L"\n"
+-        L"    Esc              to enter Setup Option Menu.\n"
+-        L"    ENTER            to boot directly.\n"
+-        L"\n"
+-        );
+-    } else {
+-      BootLogoUpdateProgress (
+-        White,
+-        Black,
+-        L"Press ESC for Boot Options/Settings",
+-        White,
+-        0,
+-        0
+-        );
+-    }
++  if (FixedPcdGetBool (PcdSerialTerminalPrintEnabled)) {
++    Print (
++      L"\n"
++      L"    DEL / F2 / F11 / ESC / Down  to enter BIOS Setup & Boot Menu.\n"
++      L"    ENTER                        to boot directly.\n"
++      L"\n"
++      );
+   } else {
+-    if (FixedPcdGetBool (PcdSerialTerminalPrintEnabled)) {
+-      Print (
+-        L"\n"
+-        L"    F2 or Down      to enter Setup Option Menu.\n"
+-        L"    ENTER           to boot directly.\n"
+-        L"\n"
+-        );
+-    } else {
+-      BootLogoUpdateProgress (
+-        White,
+-        Black,
+-        L"Press F2 or Down for Boot Options/Settings",
+-        White,
+-        0,
+-        0
+-        );
+-    }
++    BootLogoUpdateProgress (
++      White,
++      Black,
++      L"Press DEL, F2, F11, or ESC for BIOS Setup / Boot Menu",
++      White,
++      0,
++      0
++      );
+   }
+ }
+ 
 diff --git i/UefiPayloadPkg/Library/PlatformBootManagerLib/PlatformBootManager.h w/UefiPayloadPkg/Library/PlatformBootManagerLib/PlatformBootManager.h
 index 13c70065bc..5090f5a900 100644
 --- i/UefiPayloadPkg/Library/PlatformBootManagerLib/PlatformBootManager.h
@@ -3366,7 +4671,7 @@ index 13c70065bc..5090f5a900 100644
    Use SystemTable Conout to stop video based Simple Text Out consoles from going
    to the video device. Put up LogoFile on every video device that is a console.
 diff --git i/UefiPayloadPkg/Library/PlatformBootManagerLib/PlatformBootManagerLib.inf w/UefiPayloadPkg/Library/PlatformBootManagerLib/PlatformBootManagerLib.inf
-index d1a15df444..e371961306 100644
+index d1a15df444..ae52a13d34 100644
 --- i/UefiPayloadPkg/Library/PlatformBootManagerLib/PlatformBootManagerLib.inf
 +++ w/UefiPayloadPkg/Library/PlatformBootManagerLib/PlatformBootManagerLib.inf
 @@ -27,11 +27,13 @@
@@ -3414,14 +4719,6 @@ index d1a15df444..e371961306 100644
  
  [Protocols]
    gEfiGenericMemTestProtocolGuid  ## CONSUMES
-@@ -71,6 +83,7 @@
-   gEfiSmmAccess2ProtocolGuid
-   gEfiSerialIoProtocolGuid
-   gEfiPciRootBridgeIoProtocolGuid
-+  gEfiUsbIoProtocolGuid           ## CONSUMES
- 
- [Pcd]
-   gEfiMdePkgTokenSpaceGuid.PcdPlatformBootTimeOut
 diff --git i/UefiPayloadPkg/Library/PlatformBootManagerLib/PlatformConsole.c w/UefiPayloadPkg/Library/PlatformBootManagerLib/PlatformConsole.c
 index e92d12e991..cdf4c2e688 100644
 --- i/UefiPayloadPkg/Library/PlatformBootManagerLib/PlatformConsole.c
@@ -3911,7 +5208,7 @@ index cd86780366..debeda1eb9 100644
    CbfsAssetLib|Include/Library/CbfsAssetLib.h
  
 diff --git i/UefiPayloadPkg/UefiPayloadPkg.dsc w/UefiPayloadPkg/UefiPayloadPkg.dsc
-index 7a028eb129..dd1b43bdcd 100644
+index 7a028eb129..affa235008 100644
 --- i/UefiPayloadPkg/UefiPayloadPkg.dsc
 +++ w/UefiPayloadPkg/UefiPayloadPkg.dsc
 @@ -339,6 +339,7 @@
@@ -3933,7 +5230,7 @@ index 7a028eb129..dd1b43bdcd 100644
    gLvglPkgTokenSpaceGuid.PcdLvglCenteredFrameEnabled|TRUE
    gLvglPkgTokenSpaceGuid.PcdLvglCenteredFrameHeightPct|90
    gLvglPkgTokenSpaceGuid.PcdLvglCenteredFrameAspectNum|16
-@@ -1296,6 +1297,10 @@
+@@ -1296,15 +1297,29 @@
    MdeModulePkg/Universal/HiiDatabaseDxe/HiiDatabaseDxe.inf
    MdeModulePkg/Universal/SetupBrowserDxe/SetupBrowserDxe.inf
  !if $(LVGL_ENABLE) == TRUE
@@ -3942,9 +5239,12 @@ index 7a028eb129..dd1b43bdcd 100644
 +      GCC:*_*_*_CC_FLAGS = -DFALLBACK_DISPLAY_ENGINE_ONLY
 +  }
    LvglPkg/LvglDisplayEngineDxe/LvglDisplayEngineDxe.inf
++!if $(BOOTSPLASH_IMAGE) == FALSE
    LvglPkg/LvglSetupDxe/LvglSetupDxe.inf
++!endif
  !else
-@@ -1304,7 +1309,15 @@
+   MdeModulePkg/Universal/DisplayEngineDxe/DisplayEngineDxe.inf
+ !endif
  !if $(VARIABLE_SUPPORT) == "EMU" || $(VARIABLE_SUPPORT) == "SMMSTORE" || $(VARIABLE_SUPPORT) == "SPI"
    UefiPayloadPkg/UserAuthPkg/UserAuthenticationDxe/UserAuthenticationDxe.inf
  !if $(BOOTSPLASH_IMAGE)
@@ -3961,14 +5261,18 @@ index 7a028eb129..dd1b43bdcd 100644
      <LibraryClasses>
        NULL|MdeModulePkg/Library/LzmaCustomDecompressLib/LzmaCustomDecompressLib.inf
 diff --git i/UefiPayloadPkg/UefiPayloadPkg.fdf w/UefiPayloadPkg/UefiPayloadPkg.fdf
-index 9c6ad64fdb..a2f7fa65a2 100644
+index 9c6ad64fdb..a1b8b73c93 100644
 --- i/UefiPayloadPkg/UefiPayloadPkg.fdf
 +++ w/UefiPayloadPkg/UefiPayloadPkg.fdf
-@@ -342,6 +342,7 @@ INF UefiPayloadPkg/CbfsPayloadAssetsDxe/CbfsPayloadAssetsDxe.inf
+@@ -342,8 +342,11 @@ INF UefiPayloadPkg/CbfsPayloadAssetsDxe/CbfsPayloadAssetsDxe.inf
  !endif
  !endif
  !if $(LVGL_ENABLE) == TRUE
 +INF MdeModulePkg/Universal/DisplayEngineDxe/DisplayEngineDxe.inf
  INF LvglPkg/LvglDisplayEngineDxe/LvglDisplayEngineDxe.inf
++!if $(BOOTSPLASH_IMAGE) == FALSE
  INF LvglPkg/LvglSetupDxe/LvglSetupDxe.inf
++!endif
  !else
+ INF MdeModulePkg/Universal/DisplayEngineDxe/DisplayEngineDxe.inf
+ !endif

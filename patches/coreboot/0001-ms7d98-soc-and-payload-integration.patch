@@ -167,15 +167,33 @@ index eec5dec713..6a23f8f578 100644
  		uint32_t leaf_b_cores = 0, leaf_b_threads = 0;
  		res = cpuid_ext(0xb, 1);
  		leaf_b_cores = res.ebx;
+diff --git a/src/device/Kconfig b/src/device/Kconfig
+index aa8a9d83c6..a89a30d97b 100644
+--- a/src/device/Kconfig
++++ b/src/device/Kconfig
+@@ -618,6 +618,13 @@ config PCIEXP_PLUGIN_SUPPORT
+ 	bool
+ 	default y
+ 
++config PCIEXP_BRIDGE_ONLY_ABOVE_4G
++	bool
++	default n
++	help
++	  Place 64-bit prefetchable PCI BARs behind PCI-to-PCI bridges above
++	  4 GiB while keeping Root Bus 00 integrated SoC MMIO BARs below 4 GiB.
++
+ config ECAM_MMCONF_BASE_ADDRESS
+ 	hex
+ 	depends on ECAM_MMCONF_SUPPORT
 diff --git a/src/device/pci_device.c b/src/device/pci_device.c
-index cc3cd28eca..f6baca1173 100644
+index cc3cd28eca..c6ef83a140 100644
 --- a/src/device/pci_device.c
 +++ b/src/device/pci_device.c
 @@ -182,6 +182,11 @@ struct resource *pci_get_resource(struct device *dev, unsigned long index)
  			/* 64bit limit. */
  			resource->limit = 0xffffffffffffffffULL;
  			resource->flags |= IORESOURCE_PCI64;
-+			if (CONFIG(MS7D98_BRIDGE_ONLY_ABOVE_4G) &&
++			if (CONFIG(PCIEXP_BRIDGE_ONLY_ABOVE_4G) &&
 +			    (resource->flags & IORESOURCE_PREFETCH) &&
 +			    dev->upstream && dev->upstream->dev &&
 +			    dev->upstream->dev->path.type == DEVICE_PATH_PCI)
@@ -450,15 +468,21 @@ index d06612293a..589fe2facf 100644
  
  /* defines for processor family 2 */
 diff --git a/src/security/tpm/tspi.h b/src/security/tpm/tspi.h
-index b0355a0a10..43e2ef7d03 100644
+index b0355a0a10..e6effca0e9 100644
 --- a/src/security/tpm/tspi.h
 +++ b/src/security/tpm/tspi.h
-@@ -156,6 +156,13 @@ tpm_result_t tpm_extend_pcr(int pcr, enum vb2_hash_algorithm digest_algo,
+@@ -9,6 +9,7 @@
+ #include <security/tpm/tss.h>
+ #include <commonlib/tpm_log_serialized.h>
+ #include <commonlib/region.h>
++#include <stdbool.h>
+ #include <vb2_api.h>
+ 
+ #define TPM_PCR_MAX_LEN 64
+@@ -156,6 +157,11 @@ tpm_result_t tpm_extend_pcr(int pcr, enum vb2_hash_algorithm digest_algo,
   */
  tpm_result_t tpm_clear_and_reenable(void);
  
-+#include <stdbool.h>
-+
 +/**
 + * Optional board/platform hook to report whether TPM initialization is enabled.
 + */
@@ -552,15 +576,29 @@ index d49daeb564..73b54d8af9 100644
  	{ .logical = PAD_RESET(RSMRST), .chipset = 0U << 30 },
  	{ .logical = PAD_RESET(DEEP), .chipset = 1U << 30 },
  	{ .logical = PAD_RESET(PLTRST), .chipset = 2U << 30 },
+diff --git a/src/soc/intel/alderlake/include/soc/romstage.h b/src/soc/intel/alderlake/include/soc/romstage.h
+index 574c9b7ae1..1c217efff3 100644
+--- a/src/soc/intel/alderlake/include/soc/romstage.h
++++ b/src/soc/intel/alderlake/include/soc/romstage.h
+@@ -4,8 +4,10 @@
+ #define _SOC_ROMSTAGE_H_
+ 
+ #include <fsp/api.h>
++#include <types.h>
+ 
+ void mainboard_memory_init_params(FSPM_UPD *memupd);
++bool mainboard_dimm_slot_exists(uint8_t ctrlr, uint8_t channel, uint8_t dimm);
+ void systemagent_early_init(void);
+ 
+ /* Board type */
 diff --git a/src/soc/intel/alderlake/romstage/romstage.c b/src/soc/intel/alderlake/romstage/romstage.c
-index 108ab5246b..207b7e3563 100644
+index 108ab5246b..4152f5da70 100644
 --- a/src/soc/intel/alderlake/romstage/romstage.c
 +++ b/src/soc/intel/alderlake/romstage/romstage.c
-@@ -74,6 +74,12 @@ bool skip_cse_sub_part_update(void)
+@@ -74,6 +74,11 @@ bool skip_cse_sub_part_update(void)
  	return cpu_get_cpuid() != CPUID_ALDERLAKE_K0;
  }
  
-+bool mainboard_dimm_slot_exists(uint8_t ctrlr, uint8_t channel, uint8_t dimm);
 +bool __weak mainboard_dimm_slot_exists(uint8_t ctrlr, uint8_t channel, uint8_t dimm)
 +{
 +	return false;
@@ -569,7 +607,7 @@ index 108ab5246b..207b7e3563 100644
  /* Save the DIMM information for SMBIOS table 17 */
  static void save_dimm_info(void)
  {
-@@ -87,8 +93,8 @@ static void save_dimm_info(void)
+@@ -87,8 +92,8 @@ static void save_dimm_info(void)
  	const MEMORY_INFO_DATA_HOB *meminfo_hob;
  	const uint8_t smbios_memory_info_guid[sizeof(EFI_GUID)] = FSP_SMBIOS_MEMORY_INFO_GUID;
  	const uint8_t *serial_num;
@@ -580,7 +618,7 @@ index 108ab5246b..207b7e3563 100644
  
  	/* Locate the memory info HOB, presence validated by raminit */
  	meminfo_hob = fsp_find_extension_hob_by_guid(
-@@ -111,9 +117,9 @@ static void save_dimm_info(void)
+@@ -111,9 +116,9 @@ static void save_dimm_info(void)
  	memset(mem_info, 0, sizeof(*mem_info));
  
  	/* Allow mainboard to override DRAM part number. */
@@ -593,7 +631,7 @@ index 108ab5246b..207b7e3563 100644
  
  	/* Save available DIMM information */
  	index = 0;
-@@ -122,17 +128,25 @@ static void save_dimm_info(void)
+@@ -122,17 +127,25 @@ static void save_dimm_info(void)
  		ctrlr_info = &meminfo_hob->Controller[node];
  		for (channel = 0; channel < MAX_CH && index < dimm_max; channel++) {
  			channel_info = &ctrlr_info->ChannelInfo[channel];
@@ -624,7 +662,7 @@ index 108ab5246b..207b7e3563 100644
  				if (!dram_part_num) {
  					dram_part_num_len = sizeof(src_dimm->ModulePartNum);
  					dram_part_num = (const char *)
-@@ -165,6 +179,12 @@ static void save_dimm_info(void)
+@@ -165,6 +178,12 @@ static void save_dimm_info(void)
  		}
  	}
  	mem_info->dimm_cnt = index;

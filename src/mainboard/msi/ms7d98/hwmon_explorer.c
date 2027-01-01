@@ -9,7 +9,9 @@
 #include <device/pci.h>
 #include <device/pci_def.h>
 #include <device/pci_ops.h>
+#include <device/smbus_host.h>
 #include <drivers/crb/tpm.h>
+#include <intelblocks/cpulib.h>
 #include <intelblocks/msr.h>
 #include <option.h>
 #include <soc/pci_devs.h>
@@ -22,6 +24,38 @@
 
 #define MS7D98_EC_BASE			0xa20
 #define IA32_PACKAGE_THERM_STATUS_MSR	0x1b1
+#define MSR_ATOM_TURBO_RATIO_LIMIT	0x650
+#define MSR_ATOM_TURBO_RATIO_LIMIT_CORES 0x651
+
+static bool read_spd5118_slot_millic(uint8_t ch, uint8_t dimm, int *out_millic)
+{
+	const uint16_t smbus_base = ms7d98_get_smbus_io_base();
+	if (!smbus_base || ch >= 2 || dimm >= 2)
+		return false;
+
+	const uint8_t addr = (uint8_t)(0x50U + ch * 2U + dimm);
+	int mr11 = do_smbus_read_byte(smbus_base, addr, MS7D98_SPD5118_REG_PAGE_SEL);
+	if (mr11 < 0)
+		return false;
+
+	if ((mr11 & 0x07) != 0) {
+		if (get_uint_option("spd_write_disable", 0))
+			return false;
+		if (do_smbus_write_byte(smbus_base, addr, MS7D98_SPD5118_REG_PAGE_SEL, 0x00) < 0)
+			return false;
+	}
+
+	const int mr0 = do_smbus_read_byte(smbus_base, addr, MS7D98_SPD5118_REG_TYPE_MSB);
+	const int mr1 = do_smbus_read_byte(smbus_base, addr, MS7D98_SPD5118_REG_TYPE_LSB);
+	if (!ms7d98_spd5118_is_hub(mr0, mr1))
+		return false;
+
+	const int w = do_smbus_read_word(smbus_base, addr, MS7D98_SPD5118_REG_TEMP_WORD);
+	if (w < 0)
+		return false;
+
+	return ms7d98_spd5118_decode_millic((uint16_t)w, out_millic);
+}
 
 static void read_ec_temp_tenths(uint8_t idx, int *deg_c, int *half_c)
 {
@@ -95,6 +129,44 @@ void ms7d98_hwmon_board_temps_cb(struct sm_object *new)
 	snprintf(buf, sizeof(buf),
 		 "Board Temps: System %d.%d C | VRM/MOS %d.%d C | PCH %d.%d C | Aux %d.%d C",
 		 sys_c, sys_h, mos_c, mos_h, pch_c, pch_h, aux_c, aux_h);
+	new->sm_comment.ui_name = buf;
+}
+
+void ms7d98_hwmon_ddr5_temps_cb(struct sm_object *new)
+{
+	static char buf[128];
+	static const char *const slot_names[2][2] = {
+		{ "DIMMA1", "DIMMA2" },
+		{ "DIMMB1", "DIMMB2" },
+	};
+	int n = snprintf(buf, sizeof(buf), "DDR5 Temps (SPD5118): ");
+	size_t pos = (n > 0 && (size_t)n < sizeof(buf)) ? (size_t)n : 0;
+	unsigned int found = 0;
+
+	for (uint8_t ch = 0; ch < 2; ch++) {
+		for (uint8_t dimm = 0; dimm < 2; dimm++) {
+			int millic = 0;
+			if (!read_spd5118_slot_millic(ch, dimm, &millic) || pos + 1 >= sizeof(buf))
+				continue;
+			bool neg = false;
+			unsigned int deg = 0, tenths = 0;
+			ms7d98_millic_to_deg_tenths(millic, &neg, &deg, &tenths);
+			n = snprintf(buf + pos, sizeof(buf) - pos,
+				     "%s%s %s%u.%u C",
+				     found ? " | " : "",
+				     slot_names[ch][dimm],
+				     neg ? "-" : "", deg, tenths);
+			if (n > 0) {
+				const size_t rem = sizeof(buf) - pos;
+				pos += ((size_t)n < rem) ? (size_t)n : (rem - 1);
+			}
+			found++;
+		}
+	}
+
+	if (!found)
+		snprintf(buf, sizeof(buf),
+			 "DDR5 Temps (SPD5118): No Active SPD5118 DIMM Sensor");
 	new->sm_comment.ui_name = buf;
 }
 
@@ -216,7 +288,7 @@ void ms7d98_explorer_cpu_cb(struct sm_object *new)
 
 void ms7d98_explorer_power_cb(struct sm_object *new)
 {
-	static char buf[120];
+	static char buf[136];
 	unsigned int threads = 0;
 	struct device *cpu = NULL;
 
@@ -228,12 +300,26 @@ void ms7d98_explorer_power_cb(struct sm_object *new)
 	const msr_t lim = rdmsr(MSR_PKG_POWER_LIMIT);
 	const unsigned int pl1_w = (lim.lo & PKG_POWER_LIMIT_MASK) / 8U;
 	const unsigned int pl2_w = (lim.hi & PKG_POWER_LIMIT_MASK) / 8U;
-	const msr_t perf = rdmsr(IA32_PERF_STATUS);
-	const unsigned int ratio = (perf.lo >> 8) & 0xffU;
+	const msr_t trl = rdmsr(MSR_TURBO_RATIO_LIMIT);
+	const unsigned int p_1c = trl.lo & 0xffU;
+	const unsigned int p_all = (trl.hi >> 24) & 0xffU ? ((trl.hi >> 24) & 0xffU) : p_1c;
+
+	if (cpu_is_hybrid_supported() && get_uint_option("active_e_cores", 0xff) != 0) {
+		const msr_t ec_cnt = rdmsr(MSR_ATOM_TURBO_RATIO_LIMIT_CORES);
+		if (ec_cnt.lo & 0xffU) {
+			const msr_t ec_trl = rdmsr(MSR_ATOM_TURBO_RATIO_LIMIT);
+			const unsigned int e_max = ec_trl.lo & 0xffU;
+			snprintf(buf, sizeof(buf),
+				 "CPU Topology & Limits: %u Threads | P-Turbo %ux/%ux, E-Turbo %ux | PL1 %u W / PL2 %u W",
+				 threads, p_1c, p_all, e_max, pl1_w, pl2_w);
+			new->sm_comment.ui_name = buf;
+			return;
+		}
+	}
 
 	snprintf(buf, sizeof(buf),
-		 "CPU Topology & Limits: %u Logical Threads | PL1 %u W / PL2 %u W | Boot Ratio %ux (%u00 MHz)",
-		 threads, pl1_w, pl2_w, ratio, ratio);
+		 "CPU Topology & Limits: %u Logical Threads | P-Core Turbo %ux/%ux | PL1 %u W / PL2 %u W",
+		 threads, p_1c, p_all, pl1_w, pl2_w);
 	new->sm_comment.ui_name = buf;
 }
 
@@ -319,6 +405,19 @@ static void format_dimm_slot(char *buf, size_t len, const char *slot_name,
 		p++;
 
 	const uint16_t mts = d->configured_speed_mts ? d->configured_speed_mts : d->ddr_frequency;
+	int millic = 0;
+	if (read_spd5118_slot_millic(ch, dimm, &millic)) {
+		bool neg = false;
+		unsigned int deg = 0, tenths = 0;
+		ms7d98_millic_to_deg_tenths(millic, &neg, &deg, &tenths);
+		snprintf(buf, len, "%s (Ch%c D%u): %u GiB DDR5-%u (%uR, %s, %u mV, %s%u.%u C)",
+			 slot_name, ch_letter, dimm, d->dimm_size / 1024U, mts,
+			 d->rank_per_dimm ? d->rank_per_dimm : 1U,
+			 *p ? p : "DDR5 Module", d->vdd_voltage,
+			 neg ? "-" : "", deg, tenths);
+		return;
+	}
+
 	snprintf(buf, len, "%s (Ch%c D%u): %u GiB DDR5-%u (%uR, %s, %u mV)",
 		 slot_name, ch_letter, dimm, d->dimm_size / 1024U, mts,
 		 d->rank_per_dimm ? d->rank_per_dimm : 1U,

@@ -5,6 +5,8 @@
 #include <bootstate.h>
 #include <cf9_reset.h>
 #include <console/console.h>
+#include <cpu/x86/mp.h>
+#include <cpu/x86/msr.h>
 #include <delay.h>
 #include <device/device.h>
 #include <device/mmio.h>
@@ -14,7 +16,9 @@
 #include <device/smbus_host.h>
 #include <drivers/crb/tpm.h>
 #include <gpio.h>
+#include <intelblocks/cpulib.h>
 #include <intelblocks/cse.h>
+#include <intelblocks/msr.h>
 #include <intelblocks/pmclib.h>
 #include <intelblocks/tco.h>
 #include <option.h>
@@ -40,6 +44,19 @@
 
 #define SIO_PORT 0x4e
 #define MS7D98_NUM_FAN_HEADERS 7
+
+#ifndef MSR_MISC_FEATURE_CONTROL
+#define MSR_MISC_FEATURE_CONTROL		0x1a4
+#endif
+#ifndef MSR_TURBO_RATIO_LIMIT_CORES
+#define MSR_TURBO_RATIO_LIMIT_CORES		0x1ae
+#endif
+#ifndef MSR_ATOM_TURBO_RATIO_LIMIT
+#define MSR_ATOM_TURBO_RATIO_LIMIT		0x650
+#endif
+#ifndef MSR_ATOM_TURBO_RATIO_LIMIT_CORES
+#define MSR_ATOM_TURBO_RATIO_LIMIT_CORES	0x651
+#endif
 
 /* Upper CMOS 4-byte guard (0xec..0xef) for 1-shot Intel PTT CSME transitions */
 #define PTT_CMOS_BASE  0xec
@@ -276,7 +293,7 @@ static void init_mainboard(void *chip_info)
 			printk(BIOS_INFO, "VMD: Enabling Intel VMD RAID controller (00:0e.0)\n");
 	}
 
-	if (!audio_en || CONFIG(MS7D98_BRINGUP_DISABLE_HDA))
+	if (!audio_en)
 		disable_root_devfn(PCH_DEVFN_HDA, "PCH HD Audio (ALC897)");
 
 	if (!lpt_en) {
@@ -298,12 +315,6 @@ static void init_mainboard(void *chip_info)
 		printk(BIOS_INFO, "IGD: 00:02.0 not present (-F SKU CPU), disabling igpu node\n");
 		igd->enabled = 0;
 	}
-
-	if (CONFIG(MS7D98_BRINGUP_DISABLE_HECI1)) {
-		disable_root_devfn(PCH_DEVFN_CSE, "HECI1 (using FMAP HSPHY cache)");
-		disable_root_devfn(SA_DEVFN_GNA, "GNA");
-		disable_root_devfn(PCH_DEVFN_SRAM, "Shared SRAM");
-	}
 }
 
 /*
@@ -322,27 +333,25 @@ static void late_ramstage_led(void *unused)
 	 * mark a planned reset for the RAM/PEG watchdogs before cse_control_ptt()
 	 * issues its one-time global reset.
 	 */
-	if (!CONFIG(MS7D98_BRINGUP_DISABLE_HECI1) && !CONFIG(MS7D98_BRINGUP_NO_TPM2)) {
-		const unsigned int tpm_mode =
-			get_uint_option("tpm_mode", MS7D98_TPM_INTEL_PTT);
-		const bool ptt_active = crb_tpm_is_active();
-		const uint8_t prev_attempted = ptt_cmos_load_attempted();
-		bool want_ptt = false;
-		uint8_t next_attempted = 0;
+	const unsigned int tpm_mode =
+		get_uint_option("tpm_mode", MS7D98_TPM_INTEL_PTT);
+	const bool ptt_active = crb_tpm_is_active();
+	const uint8_t prev_attempted = ptt_cmos_load_attempted();
+	bool want_ptt = false;
+	uint8_t next_attempted = 0;
 
-		const bool do_toggle = ms7d98_should_toggle_ptt(
-			tpm_mode, ptt_active, acpi_is_wakeup_s3(),
-			prev_attempted, &want_ptt, &next_attempted);
+	const bool do_toggle = ms7d98_should_toggle_ptt(
+		tpm_mode, ptt_active, acpi_is_wakeup_s3(),
+		prev_attempted, &want_ptt, &next_attempted);
 
-		if (next_attempted != prev_attempted)
-			ptt_cmos_store_attempted(next_attempted);
+	if (next_attempted != prev_attempted)
+		ptt_cmos_store_attempted(next_attempted);
 
-		if (do_toggle) {
-			printk(BIOS_INFO, "TPM: Requesting CSME Intel PTT -> %s\n",
-			       want_ptt ? "ENABLED" : "DISABLED");
-			cf9_reset_prepare();
-			cse_enable_ptt(want_ptt);
-		}
+	if (do_toggle) {
+		printk(BIOS_INFO, "TPM: Requesting CSME Intel PTT -> %s\n",
+		       want_ptt ? "ENABLED" : "DISABLED");
+		cf9_reset_prepare();
+		cse_enable_ptt(want_ptt);
 	}
 }
 
@@ -370,7 +379,7 @@ void ms7d98_explorer_dram_rgb_cb(struct sm_object *new)
 	new->sm_comment.ui_name = g_dram_rgb_status;
 }
 
-static uint16_t ms7d98_get_smbus_io_base(void)
+uint16_t ms7d98_get_smbus_io_base(void)
 {
 	struct device *smbus = pcidev_path_on_root(PCH_DEVFN_SMBUS);
 	if (!smbus || pci_read_config16(smbus, PCI_VENDOR_ID) == 0xffff)
@@ -429,10 +438,11 @@ static void ms7d98_ene_remap_unmapped_0x77(uint16_t smbus_base)
 
 		printk(BIOS_INFO, "DRAM RGB: Remapping ENE slot %u from 0x77 -> 0x%02x\n",
 		       slot, target);
-		ms7d98_ene_reg_write(smbus_base, MS7D98_ENE_DRAM_UNMAPPED_ADDR,
-				     MS7D98_ENE_REG_SLOT_INDEX, slot);
-		ms7d98_ene_reg_write(smbus_base, MS7D98_ENE_DRAM_UNMAPPED_ADDR,
-				     MS7D98_ENE_REG_I2C_ADDRESS, (uint8_t)(target << 1));
+		if (ms7d98_ene_reg_write(smbus_base, MS7D98_ENE_DRAM_UNMAPPED_ADDR,
+					 MS7D98_ENE_REG_SLOT_INDEX, slot) < 0 ||
+		    ms7d98_ene_reg_write(smbus_base, MS7D98_ENE_DRAM_UNMAPPED_ADDR,
+					 MS7D98_ENE_REG_I2C_ADDRESS, (uint8_t)(target << 1)) < 0)
+			break;
 		target++;
 	}
 }
@@ -546,14 +556,19 @@ static void ms7d98_init_dram_rgb(void *unused)
 		return;
 
 	char list_buf[72];
+	list_buf[0] = '\0';
 	size_t pos = 0;
-	for (size_t i = 0; i < mod_cnt && pos + 16 < sizeof(list_buf); i++) {
-		pos += snprintf(list_buf + pos, sizeof(list_buf) - pos,
-				"%s%s@0x%02x(%uL)",
-				(i > 0) ? ", " : "",
-				ms7d98_dram_rgb_slot_name(mods[i].addr),
-				mods[i].addr,
-				mods[i].led_count);
+	for (size_t i = 0; i < mod_cnt && pos + 1 < sizeof(list_buf); i++) {
+		const int n = snprintf(list_buf + pos, sizeof(list_buf) - pos,
+				       "%s%s@0x%02x(%uL)",
+				       (i > 0) ? ", " : "",
+				       ms7d98_dram_rgb_slot_name(mods[i].addr),
+				       mods[i].addr,
+				       mods[i].led_count);
+		if (n > 0) {
+			const size_t rem = sizeof(list_buf) - pos;
+			pos += ((size_t)n < rem) ? (size_t)n : (rem - 1);
+		}
 	}
 	snprintf(g_dram_rgb_status, sizeof(g_dram_rgb_status),
 		 "DRAM RGB (SMBus): %zu Module%s [%s] (%s)",
@@ -645,6 +660,42 @@ static void restore_oem_sio_power_loss_latch(void *unused)
 }
 
 BOOT_STATE_INIT_ENTRY(BS_DEV_INIT, BS_ON_EXIT, restore_oem_sio_power_loss_latch, NULL);
+
+struct ms7d98_prefetch_cfg {
+	bool hw_prefetcher;
+	bool adj_cache_prefetch;
+};
+
+static void program_core_prefetchers(void *arg)
+{
+	const struct ms7d98_prefetch_cfg *cfg = arg;
+	msr_t msr = rdmsr(MSR_MISC_FEATURE_CONTROL);
+	const uint32_t new_lo = ms7d98_calc_misc_feature_control_lo(
+		msr.lo, cfg->hw_prefetcher, cfg->adj_cache_prefetch);
+
+	if (new_lo != msr.lo) {
+		msr.lo = new_lo;
+		wrmsr(MSR_MISC_FEATURE_CONTROL, msr);
+	}
+}
+
+static void configure_cpu_prefetchers_mp(void *unused)
+{
+	struct ms7d98_prefetch_cfg cfg = {
+		.hw_prefetcher = get_uint_option("hw_prefetcher", 1) != 0,
+		.adj_cache_prefetch = get_uint_option("adj_cache_prefetch", 1) != 0,
+	};
+
+	if (cfg.hw_prefetcher && cfg.adj_cache_prefetch)
+		return;
+
+	if (mp_run_on_all_cpus_synchronously(program_core_prefetchers, &cfg) == CB_SUCCESS)
+		printk(BIOS_INFO,
+		       "CPU: Configured MSR 0x1A4 across all cores (HW Prefetch=%u, AdjLine=%u)\n",
+		       cfg.hw_prefetcher, cfg.adj_cache_prefetch);
+}
+
+BOOT_STATE_INIT_ENTRY(BS_DEV_INIT, BS_ON_EXIT, configure_cpu_prefetchers_mp, NULL);
 
 static void check_chassis_intrusion(void *unused)
 {
@@ -918,6 +969,11 @@ static int mainboard_smbios_data(struct device *dev, int *handle, unsigned long 
 	int len = smbios_write_type8(current, handle, smbios_type8_info,
 				     ARRAY_SIZE(smbios_type8_info));
 
+	/*
+	 * Enabled on_mainboard Ethernet & SATA nodes are emitted automatically
+	 * by smbios_generate_type41_from_devtree(); emit Type 41 here when
+	 * disabled in Setup (device_status = 0) and for Wi-Fi / HDA / xHCI.
+	 */
 	u8 lan_bus = 0xff;
 	const bool lan_ok = probe_rp_endpoint_bus(PCH_DEVFN_PCIE1, &lan_bus);
 	if (!lan_ok)
@@ -1103,8 +1159,73 @@ void mainboard_silicon_init_params(FSP_S_CONFIG *params)
 		printk(BIOS_INFO, "VR: Capping IA VR Voltage Limit at %u mV\n", vlimit_mv);
 	}
 
-	/* Fine-grained CPU Silicon Power & Thermal Controls */
+	/* Fine-grained CPU Silicon Power, Lock, & Instruction Controls */
 	params->TurboMode = get_uint_option("turbo_mode", 1) ? 1 : 0;
+	params->EnableItbm = (params->TurboMode && get_uint_option("itbm_enable", 1)) ? 1 : 0;
+	params->PmgCstCfgCtrlLock = get_uint_option("cfg_lock", 1) ? 1 : 0;
+	params->AesEnable = get_uint_option("cpu_aes", 1) ? 1 : 0;
+
+	if (get_uint_option("active_e_cores", 0xff) == 0 &&
+	    !get_uint_option("avx_enable", 1)) {
+		params->AvxDisable = 1;
+		printk(BIOS_INFO, "CPU: Disabling AVX/AVX2 (pure P-core mode)\n");
+	}
+
+	if (!in_recovery) {
+		const unsigned int max_ring = get_uint_option("max_ring_ratio", 0);
+		if (max_ring >= 30 && max_ring <= 54) {
+			params->MaxRingRatioLimit = (uint8_t)max_ring;
+			printk(BIOS_INFO, "CPU: Capping Max Ring/LLC Ratio at %ux\n", max_ring);
+		}
+
+		const uint8_t oc_bins = (uint8_t)((rdmsr(MSR_FLEX_RATIO).lo >> 17) & 0x07U);
+		const bool can_prog_trl = (rdmsr(MSR_PLATFORM_INFO).lo & BIT(28)) != 0 ||
+					  (oc_bins > 0);
+
+		const unsigned int p_max = get_uint_option("pcore_max_ratio", 0);
+		if (can_prog_trl && p_max >= 30 && p_max <= 62) {
+			const msr_t trl = rdmsr(MSR_TURBO_RATIO_LIMIT);
+			const msr_t trc = rdmsr(MSR_TURBO_RATIO_LIMIT_CORES);
+			const uint64_t lim64 = ((uint64_t)trl.hi << 32) | trl.lo;
+			const uint64_t cnt64 = ((uint64_t)trc.hi << 32) | trc.lo;
+			uint8_t ratios[8] = { 0 };
+			uint8_t cores[8] = { 0 };
+
+			if (ms7d98_build_turbo_ratio_limits(lim64, cnt64, p_max, 30, 62,
+							    oc_bins, ratios, cores)) {
+				memcpy(params->TurboRatioLimitRatio, ratios, sizeof(ratios));
+				memcpy(params->TurboRatioLimitNumCore, cores, sizeof(cores));
+				printk(BIOS_INFO,
+				       "CPU: Applied P-Core Max Turbo Ratio Limit -> %ux\n",
+				       ratios[0]);
+			}
+		}
+
+		const unsigned int e_max = get_uint_option("ecore_max_ratio", 0);
+		if (can_prog_trl && e_max >= 24 && e_max <= 48 &&
+		    cpu_is_hybrid_supported() &&
+		    get_uint_option("active_e_cores", 0xff) != 0) {
+			const msr_t etrc = rdmsr(MSR_ATOM_TURBO_RATIO_LIMIT_CORES);
+			const uint64_t ecnt64 = ((uint64_t)etrc.hi << 32) | etrc.lo;
+			if (ecnt64 != 0) {
+				const msr_t etrl = rdmsr(MSR_ATOM_TURBO_RATIO_LIMIT);
+				const uint64_t elim64 = ((uint64_t)etrl.hi << 32) | etrl.lo;
+				uint8_t eratios[8] = { 0 };
+				uint8_t ecores[8] = { 0 };
+
+				if (ms7d98_build_turbo_ratio_limits(elim64, ecnt64, e_max, 24, 48,
+								    oc_bins, eratios, ecores)) {
+					memcpy(params->AtomTurboRatioLimitRatio, eratios,
+					       sizeof(eratios));
+					memcpy(params->AtomTurboRatioLimitNumCore, ecores,
+					       sizeof(ecores));
+					printk(BIOS_INFO,
+					       "CPU: Applied E-Core Max Turbo Ratio Limit -> %ux\n",
+					       eratios[0]);
+				}
+			}
+		}
+	}
 
 	if (!get_uint_option("energy_efficient_turbo", 1)) {
 		params->EnergyEfficientTurbo = 0;

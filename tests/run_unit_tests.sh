@@ -131,6 +131,8 @@ static void set(const char *n, unsigned v)
 	o[no++].v = v;
 }
 
+static enum mem_level last_boot_lvl;
+
 static FSPM_UPD boot(int s3)
 {
 	FSPM_UPD u;
@@ -143,7 +145,7 @@ static FSPM_UPD boot(int s3)
 	u.FspmConfig.MemorySpdDataLen = 1024;
 	u.FspmArchUpd.NvsBufferPtr = 0x1234;
 	u.FspmArchUpd.BootMode = s3 ? 0x11 : 2;
-	mem_options_apply(&u);
+	last_boot_lvl = mem_options_apply(&u);
 	return u;
 }
 
@@ -310,7 +312,27 @@ int main(void)
 	mem_recovery_success();
 	set("cpu_lite_load", 9);
 	u = boot(0);
-	C(mem_recovery_level() == 0, "Changing CPU Lite Load to Mode 9 exits recovery automatically");
+	C(mem_recovery_level() == 0 && last_boot_lvl == MEM_LEVEL_USER,
+	  "Changing CPU Lite Load to Mode 9 exits recovery automatically");
+	mem_recovery_success();
+
+	/* Verify P-Core / E-Core / Ring / AVX2 ratio overrides are guarded by the 2-boot CMOS watchdog */
+	no = 0;
+	u = boot(0);
+	mem_recovery_success();
+	set("pcore_max_ratio", 56);
+	set("max_ring_ratio", 48);
+	set("avx2_ratio_offset", 2);
+	u = boot(0); /* hang 1 */
+	C(last_boot_lvl == MEM_LEVEL_USER, "P-Core/Ring/AVX2 ratio override: 1st trial returns MEM_LEVEL_USER");
+	u = boot(0); /* hang 2 */
+	u = boot(0);
+	C(last_boot_lvl == MEM_LEVEL_SAFE && mem_recovery_level() == MEM_LEVEL_SAFE,
+	  "P-Core/Ring/AVX2 ratio override: 2 hangs return MEM_LEVEL_SAFE recovery");
+	mem_recovery_success();
+	set("pcore_max_ratio", 50);
+	u = boot(0);
+	C(last_boot_lvl == MEM_LEVEL_USER, "Adjusting pcore_max_ratio to 50x exits recovery cleanly");
 	mem_recovery_success();
 
 	int untouched = 1;
@@ -674,11 +696,21 @@ int main(void)
 		0x00,
 	};
 	uint8_t r52[185], r52_rt[185];
-	C(!ms7d98_build_mystic_report52(MS7D98_RGB_KEEP_OS, 0, 10, live_factory_52, true, r52) &&
-	  !ms7d98_build_mystic_report52(99, 0, 10, live_factory_52, true, r52),
+	struct ms7d98_mystic_cfg sync_cfg = {
+		.enable = true,
+		.ctrl_mode = MS7D98_RGB_CTRL_SYNC_ALL,
+		.sync = { .mode = MS7D98_RGB_KEEP_OS, .brightness = 10 },
+	};
+	struct ms7d98_mystic_cfg bad_cfg = sync_cfg;
+	bad_cfg.sync.mode = 99;
+	C(!ms7d98_build_mystic_report52(&sync_cfg, live_factory_52, true, r52) &&
+	  !ms7d98_build_mystic_report52(&bad_cfg, live_factory_52, true, r52),
 	  "Mystic Light Keep-OS & invalid modes skip Feature 0x52 overwrite");
 
-	C(ms7d98_build_mystic_report52(MS7D98_RGB_RAINBOW_WAVE, 0, 10, NULL, false, r52) &&
+	sync_cfg.sync = (struct ms7d98_mystic_zone_cfg){
+		.mode = MS7D98_RGB_RAINBOW_WAVE, .speed = 0, .brightness = 10
+	};
+	C(ms7d98_build_mystic_report52(&sync_cfg, NULL, false, r52) &&
 	  memcmp(r52, live_factory_52, 185) == 0,
 	  "Mystic Light Rainbow Wave 100% matches live MS-7D98 factory 185-byte Feature 0x52 byte-for-byte");
 
@@ -686,14 +718,22 @@ int main(void)
 	memcpy(custom_leds, live_factory_52, 185);
 	custom_leds[41] = 36;
 	custom_leds[52] = 72;
-	C(ms7d98_build_mystic_report52(MS7D98_RGB_STATIC, MS7D98_RGB_COLOR_CYBER_CYAN, 6,
-				       custom_leds, true, r52) &&
+	sync_cfg.sync = (struct ms7d98_mystic_zone_cfg){
+		.mode = MS7D98_RGB_STATIC,
+		.color_preset = MS7D98_RGB_COLOR_CYBER_CYAN,
+		.speed = 1,
+		.brightness = 6,
+	};
+	C(ms7d98_build_mystic_report52(&sync_cfg, custom_leds, true, r52) &&
 	  r52[0] == 0x52 && r52[1] == 0x01 && r52[2] == 0x00 && r52[3] == 0xff && r52[4] == 0xff &&
 	  r52[5] == ((6 << 2) | 1) && r52[31] == 0x01 && r52[41] == 36 && r52[52] == 72 &&
 	  r52[74] == 0x01 && r52[78] == (0x80 | (6 << 2) | 1) && r52[82] == 0x81 && r52[184] == 0x01,
 	  "Mystic Light Static Cyan 60% sets RGB/sync flags, preserves ARGB LED counts (36/72), and sets save=1");
 
-	C(ms7d98_build_mystic_report52(MS7D98_RGB_RAINBOW_WAVE, 0, 10, r52, false, r52_rt) &&
+	sync_cfg.sync = (struct ms7d98_mystic_zone_cfg){
+		.mode = MS7D98_RGB_RAINBOW_WAVE, .speed = 0, .brightness = 10
+	};
+	C(ms7d98_build_mystic_report52(&sync_cfg, r52, false, r52_rt) &&
 	  r52_rt[41] == 36 && r52_rt[52] == 72 &&
 	  r52_rt[1] == 0x19 && r52_rt[31] == 0x1a && r52_rt[74] == 0x1a && r52_rt[82] == 0x01 &&
 	  r52_rt[53] == 0x00 && r52_rt[124] == 0x00,
@@ -710,7 +750,7 @@ int main(void)
 		.jargb2_leds = 80,
 	};
 	uint8_t r52_ind[185];
-	C(ms7d98_build_mystic_report52_ex(&mcfg, live_factory_52, false, r52_ind) &&
+	C(ms7d98_build_mystic_report52(&mcfg, live_factory_52, false, r52_ind) &&
 	  r52_ind[74 + 0] == 0x00 && r52_ind[74 + 8] == 0x00 &&
 	  r52_ind[1] == 0x01 && r52_ind[2] == 12 && r52_ind[3] == 34 && r52_ind[4] == 56 &&
 	  r52_ind[5] == ((8 << 2) | 1) && r52_ind[9] == 0x80 &&
@@ -721,7 +761,7 @@ int main(void)
 	  "Mystic Light Per-Header mode disables global sync, sets custom 0-255 RGB, speed, and 40/80 ARGB LEDs");
 
 	mcfg.ctrl_mode = MS7D98_RGB_CTRL_PASSTHROUGH;
-	C(!ms7d98_build_mystic_report52_ex(&mcfg, live_factory_52, true, r52_ind),
+	C(!ms7d98_build_mystic_report52(&mcfg, live_factory_52, true, r52_ind),
 	  "Mystic Light Passthrough (WebHID / OpenRGB) mode leaves Feature 0x52 untouched");
 
 	/* 14. Runtime Resizable BAR Sizing, Per-Slot PCIe Speed Clamping, & 1-Shot Intel PTT State Machine */
@@ -830,6 +870,61 @@ int main(void)
 	  dplan.r == 160 && dplan.b == 40 && dplan.g == 80,
 	  "DRAM RGB Independent mode programs Custom RGB Chase Fade Fast in exact ENE R,B,G byte order");
 
+	/* 16. JEDEC DDR5 SPD5118 Hub Thermal Sensor (0x51/0x53 MR49:MR50 0.25 C precision) */
+	int millic = 0;
+	bool neg = false;
+	unsigned int deg = 0, tenths = 0;
+	C(ms7d98_spd5118_is_hub(0x51, 0x18) &&
+	  !ms7d98_spd5118_is_hub(0x51, 0x00) &&
+	  !ms7d98_spd5118_is_hub(-1, 0x18) &&
+	  !ms7d98_spd5118_decode_millic(0xffffU, &millic),
+	  "DDR5 SPD5118: validates JEDEC 0x5118 Device Type ID and rejects invalid 0xFFFF reads");
+
+	C(ms7d98_spd5118_decode_millic(0x0188U, &millic) && millic == 24500 &&
+	  (ms7d98_millic_to_deg_tenths(millic, &neg, &deg, &tenths),
+	   !neg && deg == 24 && tenths == 5) &&
+	  ms7d98_spd5118_decode_millic(0x0178U, &millic) && millic == 23500 &&
+	  (ms7d98_millic_to_deg_tenths(millic, &neg, &deg, &tenths),
+	   !neg && deg == 23 && tenths == 5),
+	  "DDR5 SPD5118: decodes live MS-7D98 DIMMA2 (0x0188 -> 24.5 C) and DIMMB2 (0x0178 -> 23.5 C)");
+
+	/* Negative 2's complement: -5.25 C = -21 * 0.25 C -> 13-bit (-21 & 0x1fff) << 2 = 0x1fac */
+	C(ms7d98_spd5118_decode_millic(0x1facU, &millic) && millic == -5250 &&
+	  (ms7d98_millic_to_deg_tenths(millic, &neg, &deg, &tenths),
+	   neg && deg == 5 && tenths == 3) &&
+	  (ms7d98_millic_to_deg_tenths(-30, &neg, &deg, &tenths),
+	   !neg && deg == 0 && tenths == 0),
+	  "DDR5 SPD5118: decodes negative 13-bit 2's complement temps (-5.25 C -> -5.3 C) without -0.0 C artifact");
+
+	/* 17. MSR_MISC_FEATURE_CONTROL (0x1A4) Per-Core Hardware Prefetchers */
+	C(ms7d98_calc_misc_feature_control_lo(0x0000000cU, true, true) == 0x0000000cU &&
+	  ms7d98_calc_misc_feature_control_lo(0x0000000cU, false, true) == 0x0000000dU &&
+	  ms7d98_calc_misc_feature_control_lo(0x0000000cU, true, false) == 0x0000000eU &&
+	  ms7d98_calc_misc_feature_control_lo(0x0000000fU, true, true) == 0x0000000cU,
+	  "CPU MSR 0x1A4: toggles L2 Streamer & Adjacent Cache Line Prefetch while preserving DCU bits");
+
+	/* 18. Hybrid P-Core & E-Core Turbo Ratio Limit Builder (Locked i7-14700F & Unlocked -K OC) */
+	const uint64_t rpl_14700f_trl = 0x3535353535353636ULL;
+	const uint64_t rpl_14700f_trc = 0x0807060504030201ULL;
+	uint8_t out_r[8] = { 0 }, out_c[8] = { 0 };
+
+	C(!ms7d98_build_turbo_ratio_limits(rpl_14700f_trl, rpl_14700f_trc, 58, 30, 62, 0, out_r, out_c),
+	  "Turbo Ratio Limit: locked non-K CPU (oc_bins=0) safely ignores request above fused 54x/53x");
+
+	C(ms7d98_build_turbo_ratio_limits(rpl_14700f_trl, rpl_14700f_trc, 50, 30, 62, 0, out_r, out_c) &&
+	  out_r[0] == 50 && out_r[1] == 50 && out_r[7] == 50 &&
+	  out_c[0] == 1 && out_c[7] == 8,
+	  "Turbo Ratio Limit: caps locked i7-14700F P-cores cleanly from 54x/53x down to 50x (5.0 GHz)");
+
+	C(ms7d98_build_turbo_ratio_limits(rpl_14700f_trl, rpl_14700f_trc, 57, 30, 62, 7, out_r, out_c) &&
+	  out_r[0] == 57 && out_r[7] == 57 && out_c[0] == 1 && out_c[7] == 8,
+	  "Turbo Ratio Limit: raises unlocked -K CPU (oc_bins=7) all-core P-core ratio to 57x (5.7 GHz)");
+
+	C(ms7d98_build_turbo_ratio_limits(0x000000000000002aULL, 0x000000000000000cULL,
+					   38, 24, 48, 0, out_r, out_c) &&
+	  out_r[0] == 38 && out_c[0] == 12 && out_r[1] == 0 && out_c[1] == 0,
+	  "Turbo Ratio Limit: caps live i7-14700F 12-E-core Atom bucket (MSR 0x650/0x651) from 42x to 38x");
+
 	return fails;
 }
 EOF
@@ -846,10 +941,15 @@ cc -Wall -Wextra -Werror -O2 -I"$MB" \
 	"$TMP/test_oem.c" \
 	-o "$TMP/test_oem"
 
-echo "=== Running Memory Options & Recovery Unit Tests ==="
-"$TMP/test_mem"
-echo "=== Running PCI_E1 Gen5 Fallback Unit Tests ==="
-"$TMP/test_peg"
-echo "=== Running OEM MSI Hardware & Power Feature Unit Tests ==="
-"$TMP/test_oem"
-echo "Layer 4 Unit Tests: ALL PASSED"
+OUT_LOG="$TMP/unit_out.log"
+{
+	echo "=== Running Memory Options & Recovery Unit Tests ==="
+	"$TMP/test_mem"
+	echo "=== Running PCI_E1 Gen5 Fallback Unit Tests ==="
+	"$TMP/test_peg"
+	echo "=== Running OEM MSI Hardware & Power Feature Unit Tests ==="
+	"$TMP/test_oem"
+} | tee "$OUT_LOG"
+
+PASS_COUNT="$(grep -c '^PASS  ' "$OUT_LOG")"
+echo "Layer 4 Unit Tests: ALL ${PASS_COUNT} ASSERTIONS PASSED"
